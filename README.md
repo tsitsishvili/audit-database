@@ -5,8 +5,8 @@ It stores HTTP and activity audit logs in MySQL 8+, MariaDB 10.6+, PostgreSQL 13
 needed. It requires [`tsitsishvili/audit-core`](https://github.com/tsitsishvili/audit-core), which Composer installs
 with it. Metrics, profiles and the trace page need the Elasticsearch driver.
 
-This repository is a read-only split of the `packages/database` folder of the main repository. Send issues and pull
-requests to [tsitsishvili/elastic-audit](https://github.com/tsitsishvili/elastic-audit).
+This repository is the source of the package. Issues and pull requests are welcome here; the dashboards and the
+installer live in [`tsitsishvili/audit-core`](https://github.com/tsitsishvili/audit-core).
 
 ## Install
 
