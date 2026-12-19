@@ -1,9 +1,5 @@
 name: Tests
 
-# audit-core comes from Packagist as 1.x-dev until 1.1.0 is tagged (composer.json requires ^1.1 and allows dev
-# stability). Until audit-core's v1.x branch is pushed, every job below that installs dependencies fails; that is
-# expected and clears once audit-core is published.
-
 on:
   push:
     branches: [main, dev, v1.x]

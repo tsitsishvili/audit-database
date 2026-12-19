@@ -1,6 +1,6 @@
 # Elastic Audit for databases
 
-`tsitsishvili/audit-database` is the database storage driver for [Elastic Audit](https://github.com/tsitsishvili/elastic-audit).
+`tsitsishvili/audit-database` is the database storage driver for [Elastic Audit](https://github.com/tsitsishvili/audit-core).
 It stores HTTP and activity audit logs in MySQL 8+, MariaDB 10.6+, PostgreSQL 13+ or SQLite 3.35+, with no Elasticsearch
 needed. It requires [`tsitsishvili/audit-core`](https://github.com/tsitsishvili/audit-core), which Composer installs
 with it. Metrics, profiles and the trace page need the Elasticsearch driver.
@@ -68,8 +68,9 @@ The driver reads the same names, so changing them after the migrations have run 
 
 ## More
 
-The README, the guides for HTTP and activity logs and the upgrade notes live in the
-[main repository](https://github.com/tsitsishvili/elastic-audit#readme).
+The guides for HTTP and activity logs live in
+[audit-core](https://github.com/tsitsishvili/audit-core#readme). The Elasticsearch driver and the upgrade notes are in
+[elastic-audit](https://github.com/tsitsishvili/elastic-audit#readme).
 
 ## License
 
