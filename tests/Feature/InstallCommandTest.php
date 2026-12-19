@@ -57,7 +57,7 @@ class InstallCommandTest extends TestCase
     public function test_metrics_flags_fail_without_the_elasticsearch_installer(): void
     {
         $this->artisan('elastic-audit:install', ['--activity' => true, '--profiles' => true, '--no-interaction' => true])
-            ->expectsOutput('Performance and PHP profiles are stored only in Elasticsearch. Install it with composer require tsitsishvili/audit-elasticsearch, or leave out --metrics and --profiles.')
+            ->expectsOutput('Performance and PHP profiles are stored only in Elasticsearch. Install it with composer require tsitsishvili/elastic-audit, or leave out --metrics and --profiles.')
             ->assertExitCode(1);
 
         $this->assertSame(['.env'], array_values(array_diff(scandir($this->directory), ['.', '..'])));
