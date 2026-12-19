@@ -54,10 +54,10 @@ class InstallCommandTest extends TestCase
         $this->assertArrayNotHasKey('ELASTIC_AUDIT_PROFILES_ENABLED', $env);
     }
 
-    public function test_metrics_flags_fail_without_the_elasticsearch_installer(): void
+    public function test_metrics_flags_fail_without_a_metrics_store(): void
     {
         $this->artisan('elastic-audit:install', ['--activity' => true, '--profiles' => true, '--no-interaction' => true])
-            ->expectsOutput('Performance and PHP profiles are stored only in Elasticsearch. Install it with composer require tsitsishvili/elastic-audit, or leave out --metrics and --profiles.')
+            ->expectsOutput('Performance and PHP profiles need a metrics store. Install one with composer require tsitsishvili/elastic-audit, or leave out --metrics and --profiles.')
             ->assertExitCode(1);
 
         $this->assertSame(['.env'], array_values(array_diff(scandir($this->directory), ['.', '..'])));
