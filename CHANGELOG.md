@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A record nested deeper than JSON's default depth of 512 levels, which an HTTP body of 511 levels makes, was not
+  written and took the records written with it along; one of exactly 512 levels was written and then made every page
+  of results it was on fail. Records are now written and read up to 1,000 levels deep, as deep as the Elasticsearch
+  driver stores them, so rows of 512 levels that are already stored can be read again. A record JSON still cannot
+  hold, because it is deeper than that or holds `INF` or `NAN`, is stored without those parts: what lies past 64
+  levels becomes a note and the numbers become their names. Its row keeps every column, so filters, counts and pruning
+  still see it.
+
 ## [1.1.0] - Unreleased
 
 Requires `tsitsishvili/audit-core` ^1.1.

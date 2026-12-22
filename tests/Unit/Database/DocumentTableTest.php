@@ -67,6 +67,81 @@ final class DocumentTableTest extends TestCase
         $this->assertSame(['event_id' => 'event', 'attempt' => 3, '_id' => 'event'], $this->documents()->find('event'));
     }
 
+    public function test_a_record_as_deep_as_json_can_hold_reads_back_as_written(): void
+    {
+        // The record is the first of its 1,000 levels, which is as deep as the Elasticsearch driver stores one too.
+        $value  = self::nested(999);
+        $record = ['event_id' => 'deepest', 'value' => $value, '_id' => 'deepest'];
+
+        $this->documents()->upsert([$this->row('deepest', record: ['value' => $value])]);
+
+        $page = $this->documents()->page($this->documents()->query(), 1, 25, '@timestamp', 'desc');
+
+        // Compared with ===, because a failed assertSame() would print both.
+        $this->assertTrue($record === $this->documents()->find('deepest'), 'The deepest record came back changed.');
+        $this->assertTrue([$record] === $page['hits'], 'The page did not hold the deepest record as written.');
+    }
+
+    public function test_a_record_json_cannot_hold_is_stored_without_those_parts(): void
+    {
+        $this->documents()->upsert([
+            $this->row('deep', record: ['value' => self::nested(1000), 'kept' => ['x' => 1.5]]),
+            $this->row('numbers', record: ['amount' => NAN, 'rates' => [INF, -INF, 2.0]]),
+        ]);
+
+        $this->assertSame(
+            ['event_id' => 'numbers', 'amount' => 'NAN', 'rates' => ['INF', '-INF', 2.0], '_id' => 'numbers'],
+            $this->documents()->find('numbers'),
+        );
+
+        $deep = $this->documents()->find('deep');
+
+        $this->assertNotNull($deep);
+        $this->assertSame(['x' => 1.5], $deep['kept']);
+
+        // The record and 63 levels of the value are kept.
+        $levels = 1;
+        $value  = $deep['value'];
+
+        while (is_array($value)) {
+            $levels++;
+            $value = $value[0];
+        }
+
+        $this->assertSame(64, $levels);
+        $this->assertSame('[removed by audit-database: nested more than 64 levels deep]', $value);
+    }
+
+    public function test_an_object_json_writes_too_deep_is_stored_as_a_note_and_its_row_can_be_read(): void
+    {
+        // json_encode() writes an object by the object's own rules, so nothing can be taken out of the middle of one.
+        $deep = 1;
+
+        for ($i = 0; $i < DocumentTable::MAX_DEPTH; $i++) {
+            $deep = (object) ['next' => $deep];
+        }
+
+        $this->documents()->upsert([
+            $this->row('object', record: ['value' => $deep, 'kept' => (object) ['empty' => (object) [], 'list' => [], 'amount' => 2.0]]),
+        ]);
+
+        $this->assertSame(
+            [
+                'event_id' => 'object',
+                'value'    => '[removed by audit-database: nested more than 64 levels deep]',
+                'kept'     => ['empty' => [], 'list' => [], 'amount' => 2.0],
+                '_id'      => 'object',
+            ],
+            $this->documents()->find('object'),
+        );
+
+        // An object that fits is stored as json_encode() writes it.
+        $this->assertStringContainsString(
+            '"kept":{"empty":{},"list":[],"amount":2.0}',
+            (string) $this->audit()->table(self::TABLE)->where('event_id', 'object')->value('document'),
+        );
+    }
+
     public function test_page_sorts_ids_and_reads_only_the_page_of_documents(): void
     {
         $this->documents()->upsert([
@@ -196,6 +271,18 @@ final class DocumentTableTest extends TestCase
                 str_starts_with((string) ($this->audit()->getQueryLog()[0]['query'] ?? ''), 'with recursive'),
             );
         }
+    }
+
+    /** A value inside $levels arrays. */
+    private static function nested(int $levels): mixed
+    {
+        $value = 1;
+
+        for ($i = 0; $i < $levels; $i++) {
+            $value = [$value];
+        }
+
+        return $value;
     }
 
     private function documents(): DocumentTable

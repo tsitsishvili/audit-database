@@ -19,8 +19,11 @@ use Tsitsishvili\ElasticAudit\Dashboard\Dashboard;
 use Tsitsishvili\ElasticAudit\Database\DatabaseHttpLogStore;
 use Tsitsishvili\ElasticAudit\Database\DatabaseServiceProvider;
 use Tsitsishvili\ElasticAudit\Database\Support\ColumnWidth;
+use Tsitsishvili\ElasticAudit\Database\Support\DocumentTable;
 use Tsitsishvili\ElasticAudit\DataTransferObjects\HttpLogContext;
+use Tsitsishvili\ElasticAudit\DataTransferObjects\RedactedHttpPayload;
 use Tsitsishvili\ElasticAudit\Facades\HttpLog;
+use Tsitsishvili\ElasticAudit\Records\HttpLogRecord;
 use Tsitsishvili\ElasticAudit\Storage\HttpLogOverviewBucket;
 use Tsitsishvili\ElasticAudit\Testing\Contracts\HttpLogStoreContractTest;
 use Tsitsishvili\ElasticAudit\Testing\Fixtures\TestEntityType;
@@ -183,6 +186,105 @@ final class DatabaseHttpLogStoreTest extends HttpLogStoreContractTest
         $this->assertNotNull($row);
         $this->assertSame([0, ColumnWidth::SMALL_INTEGER_MAX], [(int) $row->http_latency_ms, (int) $row->http_status_code]);
         $this->assertSame(['latency_ms' => -20, 'status_code' => 99999], array_slice($this->numbers($this->store()->find($row->event_id)), 0, 2));
+    }
+
+    #[DataProvider('deepBodies')]
+    public function test_a_body_as_deep_as_the_core_decodes_is_stored_and_read(int $levels): void
+    {
+        $payload = new RedactedHttpPayload(['accept' => ['application/json']], self::body($levels), null, null, false);
+        $deep    = LogDataFactory::http(['request' => $payload, 'response' => $payload]);
+        $other   = LogDataFactory::http();
+
+        $this->store()->writeMany([$other, $deep]);
+
+        $record = HttpLogRecord::fromData($deep) + ['_id' => $deep->eventId];
+        $found  = $this->store()->search([]);
+        $hits   = array_column($found['hits'], null, 'event_id');
+
+        // Compared with ===, because a failed assertSame() would print both.
+        $this->assertTrue($record === $this->store()->find($deep->eventId), 'The record with a deep body did not read back as written.');
+        $this->assertSame(2, $found['total']);
+        $this->assertArrayHasKey($other->eventId, $hits);
+        $this->assertTrue($record === ($hits[$deep->eventId] ?? null), 'The page did not hold the record with a deep body as written.');
+    }
+
+    /**
+     * json_decode() at the core's depth of 512 reads a body of 511 levels, and the record holds it two levels down.
+     *
+     * @return iterable<string, array{int}>
+     */
+    public static function deepBodies(): iterable
+    {
+        yield 'a record of 512 levels, the most json_encode() takes by default' => [510];
+
+        yield 'a record of 513 levels' => [511];
+    }
+
+    public function test_a_request_with_a_body_as_deep_as_the_core_decodes_is_logged(): void
+    {
+        $json = str_repeat('[', 511).'1'.str_repeat(']', 511);
+
+        HttpLog::logIncoming(
+            request: Request::create('/webhooks/delivery', 'POST', server: ['CONTENT_TYPE' => 'application/json'], content: $json),
+            provider: TestProvider::Delivery,
+            eventType: TestEventType::DeliveryStatusCallback,
+            context: HttpLogContext::forEntity(entityType: TestEntityType::Order, entityId: '42'),
+        );
+
+        $hits = $this->store()->search([])['hits'];
+
+        $this->assertCount(1, $hits);
+        $this->assertTrue(json_decode($json, true) === $hits[0]['request']['body'], 'The body did not read back as it was sent.');
+    }
+
+    public function test_a_record_json_cannot_hold_is_stored_without_those_parts_and_the_batch_is_written(): void
+    {
+        $headers = ['accept' => ['application/json']];
+        $before  = LogDataFactory::http();
+        $tooDeep = LogDataFactory::http([
+            'requestId' => 'req-too-deep',
+            'request'   => new RedactedHttpPayload($headers, self::body(DocumentTable::MAX_DEPTH), '[[[', 'sha256:abc', false),
+        ]);
+        $numbers = LogDataFactory::http([
+            'requestId' => 'req-numbers',
+            'response'  => new RedactedHttpPayload($headers, ['amount' => INF, 'rates' => [NAN, -INF, 2.0]], null, null, false),
+        ]);
+        $after = LogDataFactory::http();
+
+        $this->store()->writeMany([$before, $tooDeep, $numbers, $after]);
+
+        // The records written with them are whole.
+        $this->assertSame(HttpLogRecord::fromData($before) + ['_id' => $before->eventId], $this->store()->find($before->eventId));
+        $this->assertSame(HttpLogRecord::fromData($after) + ['_id' => $after->eventId], $this->store()->find($after->eventId));
+        $this->assertSame(4, $this->store()->search([])['total']);
+
+        // Theirs keep every column, so filters still find them.
+        $this->assertSame([$tooDeep->eventId], array_column($this->store()->search(['request_id' => 'req-too-deep'])['hits'], 'event_id'));
+        $this->assertSame([$numbers->eventId], array_column($this->store()->search(['request_id' => 'req-numbers'])['hits'], 'event_id'));
+
+        $expected                     = HttpLogRecord::fromData($numbers);
+        $expected['response']['body'] = ['amount' => 'INF', 'rates' => ['NAN', '-INF', 2.0]];
+
+        $this->assertSame($expected + ['_id' => $numbers->eventId], $this->store()->find($numbers->eventId));
+
+        // The record, its request and 62 levels of the body are kept, and everything beside the body.
+        $found  = $this->store()->find($tooDeep->eventId);
+        $levels = 2;
+        $value  = $found['request']['body'] ?? null;
+
+        while (is_array($value)) {
+            $levels++;
+            $value = $value['next'] ?? null;
+        }
+
+        $this->assertSame(64, $levels);
+        $this->assertSame('[removed by audit-database: nested more than 64 levels deep]', $value);
+
+        $expected = HttpLogRecord::fromData($tooDeep);
+
+        unset($expected['request']['body'], $found['request']['body']);
+
+        $this->assertSame($expected + ['_id' => $tooDeep->eventId], $found);
     }
 
     public function test_column_widths_match_the_migration(): void
@@ -386,6 +488,22 @@ final class DatabaseHttpLogStoreTest extends HttpLogStoreContractTest
         $this->assertInstanceOf(DatabaseHttpLogStore::class, $store);
 
         return $store;
+    }
+
+    /**
+     * A body of $levels arrays, each the `next` of the one around it.
+     *
+     * @return array<string, mixed>
+     */
+    private static function body(int $levels): array
+    {
+        $body = ['ok' => true];
+
+        for ($level = 1; $level < $levels; $level++) {
+            $body = ['next' => $body];
+        }
+
+        return $body;
     }
 
     /**

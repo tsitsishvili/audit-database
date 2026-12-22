@@ -18,6 +18,7 @@ use Tsitsishvili\ElasticAudit\Dashboard\Dashboard;
 use Tsitsishvili\ElasticAudit\Database\DatabaseActivityLogStore;
 use Tsitsishvili\ElasticAudit\Database\DatabaseServiceProvider;
 use Tsitsishvili\ElasticAudit\Database\Support\ColumnWidth;
+use Tsitsishvili\ElasticAudit\Records\ActivityLogRecord;
 use Tsitsishvili\ElasticAudit\Testing\Contracts\ActivityLogStoreContractTest;
 use Tsitsishvili\ElasticAudit\Testing\LogDataFactory;
 use Tsitsishvili\ElasticAudit\Tests\Unit\Database\Concerns\UsesAuditDatabase;
@@ -177,6 +178,56 @@ final class DatabaseActivityLogStoreTest extends ActivityLogStoreContractTest
         $this->assertSame(0, (int) $rows[$negative->eventId]->retention_days);
         $this->assertSame('2026-12-16 10:00:00.000', $this->utc($rows[$negative->eventId]->expires_at));
         $this->assertSame(ColumnWidth::SMALL_INTEGER_MAX, (int) $rows[$huge->eventId]->retention_days);
+    }
+
+    public function test_a_change_as_deep_as_json_decodes_is_stored_and_read(): void
+    {
+        // What json_decode() reads of a JSON attribute by default: 511 levels, which the record holds three levels down.
+        $value = ['ok' => true];
+
+        for ($level = 1; $level < 511; $level++) {
+            $value = ['next' => $value];
+        }
+
+        $deep  = LogDataFactory::activity(['changes' => ['settings' => ['old' => null, 'new' => $value]]]);
+        $other = LogDataFactory::activity();
+
+        $this->store()->writeMany([$other, $deep]);
+
+        $record = ActivityLogRecord::fromData($deep) + ['_id' => $deep->eventId];
+        $found  = $this->store()->search([]);
+        $hits   = array_column($found['hits'], null, 'event_id');
+
+        // Compared with ===, because a failed assertSame() would print both.
+        $this->assertTrue($record === $this->store()->find($deep->eventId), 'The record with a deep change did not read back as written.');
+        $this->assertSame(2, $found['total']);
+        $this->assertArrayHasKey($other->eventId, $hits);
+        $this->assertTrue($record === ($hits[$deep->eventId] ?? null), 'The page did not hold the record with a deep change as written.');
+    }
+
+    public function test_a_record_json_cannot_hold_is_stored_without_those_parts_and_the_batch_is_written(): void
+    {
+        $before  = LogDataFactory::activity();
+        $numbers = LogDataFactory::activity([
+            'action'   => 'rate.updated',
+            'changes'  => ['rate' => ['old' => 1.5, 'new' => NAN]],
+            'metadata' => ['ratio' => INF, 'floor' => -INF],
+        ]);
+        $after = LogDataFactory::activity();
+
+        $this->store()->writeMany([$before, $numbers, $after]);
+
+        $this->assertSame(ActivityLogRecord::fromData($before) + ['_id' => $before->eventId], $this->store()->find($before->eventId));
+        $this->assertSame(ActivityLogRecord::fromData($after) + ['_id' => $after->eventId], $this->store()->find($after->eventId));
+
+        // The record keeps every column, so filters still find it.
+        $this->assertSame([$numbers->eventId], array_column($this->store()->search(['action' => 'rate.updated'])['hits'], 'event_id'));
+
+        $expected             = ActivityLogRecord::fromData($numbers);
+        $expected['changes']  = ['rate' => ['old' => 1.5, 'new' => 'NAN']];
+        $expected['metadata'] = ['ratio' => 'INF', 'floor' => '-INF'];
+
+        $this->assertSame($expected + ['_id' => $numbers->eventId], $this->store()->find($numbers->eventId));
     }
 
     public function test_column_widths_match_the_migration(): void
