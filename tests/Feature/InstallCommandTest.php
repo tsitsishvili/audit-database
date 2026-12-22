@@ -8,11 +8,13 @@ use Dotenv\Dotenv;
 use Illuminate\Filesystem\Filesystem;
 use Illuminate\Support\Env;
 use Illuminate\Support\Facades\Schema;
+use Tsitsishvili\ElasticAudit\Console\Install\ComposerRequire;
 use Tsitsishvili\ElasticAudit\Tests\TestCase;
 
 /**
  * The installer in an application that installed only the database driver: the database is the one storage
- * installer, so the storage question is skipped and the Elasticsearch-only features are not offered.
+ * installer, so the storage question lists the others as not installed, and the Elasticsearch-only features fetch
+ * the Elasticsearch driver.
  */
 class InstallCommandTest extends TestCase
 {
@@ -21,7 +23,17 @@ class InstallCommandTest extends TestCase
     private const FEATURE_CHOICES = [
         'activity' => 'Activity logs   model changes and who made them',
         'http'     => 'HTTP logs       outgoing calls and incoming callbacks',
+        'metrics'  => 'Performance     requests, queries, jobs (APM); needs Elasticsearch',
+        'profiles' => 'PHP profiles    part of Performance; needs Excimer or XHProf',
         'mcp'      => 'MCP server      ask Claude/ChatGPT; needs laravel/mcp',
+    ];
+
+    private const STORAGE = 'Which storage do you want to install?';
+
+    private const STORAGE_CHOICES = [
+        'elasticsearch' => 'Elasticsearch',
+        'database'      => 'Database (installed)',
+        'file'          => 'Log files',
     ];
 
     private const MIGRATE = 'Run php artisan migrate now?';
@@ -35,13 +47,14 @@ class InstallCommandTest extends TestCase
         parent::tearDown();
     }
 
-    public function test_metrics_not_offered_without_the_elasticsearch_installer(): void
+    public function test_metrics_offered_and_marked_as_needing_elasticsearch(): void
     {
         $this->skipWithoutEnvWriter();
 
-        // One installer, so no storage question; an unexpected question fails the test.
+        // Nothing more is ticked, so the installed database is the one storage and nothing is fetched.
         $this->artisan('elastic-audit:install')
             ->expectsChoice(self::CHECKLIST, ['activity'], self::FEATURE_CHOICES)
+            ->expectsChoice(self::STORAGE, [], self::STORAGE_CHOICES)
             ->expectsConfirmation(self::MIGRATE, 'no')
             ->expectsOutputToContain('php artisan migrate')
             ->assertSuccessful();
@@ -50,16 +63,21 @@ class InstallCommandTest extends TestCase
         $this->assertSame('true', $env['ACTIVITY_LOGS_ENABLED']);
         $this->assertSame('database', $env['ACTIVITY_LOGS_DRIVER']);
         $this->assertSame('false', $env['HTTP_LOGS_ENABLED']);
-        $this->assertArrayNotHasKey('ELASTIC_AUDIT_METRICS_ENABLED', $env);
-        $this->assertArrayNotHasKey('ELASTIC_AUDIT_PROFILES_ENABLED', $env);
+        // The checklist writes the switch of every feature it showed.
+        $this->assertSame('false', $env['ELASTIC_AUDIT_METRICS_ENABLED']);
+        $this->assertSame('false', $env['ELASTIC_AUDIT_PROFILES_ENABLED']);
     }
 
-    public function test_metrics_flags_fail_without_a_metrics_store(): void
+    public function test_metrics_flags_fetch_the_elasticsearch_driver(): void
     {
         $this->artisan('elastic-audit:install', ['--activity' => true, '--profiles' => true, '--no-interaction' => true])
-            ->expectsOutput('Performance and PHP profiles need a metrics store. Install one with composer require tsitsishvili/elastic-audit, or leave out --metrics and --profiles.')
-            ->assertExitCode(1);
+            ->assertSuccessful();
 
+        $this->assertSame(
+            [[['tsitsishvili/elastic-audit'], 'global']],
+            $this->app->make(ComposerRequire::class)->runs,
+        );
+        // The second run does the setup, so this one publishes and writes nothing.
         $this->assertSame(['.env'], array_values(array_diff(scandir($this->directory), ['.', '..'])));
     }
 
@@ -117,6 +135,24 @@ class InstallCommandTest extends TestCase
         $this->assertSame($published, $this->migrations());
     }
 
+    public function test_a_storage_installed_for_another_environment_is_published_but_not_set_up(): void
+    {
+        $this->useMemoryDatabase();
+
+        $this->artisan('elastic-audit:install', ['--mcp' => true, '--storage' => ['database'], '--no-interaction' => true])
+            ->expectsOutputToContain('Database is installed but not used in this environment')
+            ->doesntExpectOutputToContain('php artisan migrate')
+            ->assertSuccessful();
+
+        $this->assertFileExists(config_path('audit_database.php'));
+        $this->assertSame(
+            ['create_audit_activity_logs_table.php', 'create_audit_http_logs_table.php'],
+            collect($this->migrations())->map(fn (string $file): string => substr($file, 18))->sort()->values()->all(),
+        );
+        $this->assertFalse(Schema::hasTable('audit_activity_logs'));
+        $this->assertSame([], $this->app->make(ComposerRequire::class)->runs);
+    }
+
     public function test_activity_logs_on_the_database_interactively(): void
     {
         $this->skipWithoutEnvWriter();
@@ -124,6 +160,7 @@ class InstallCommandTest extends TestCase
         config(['http_logs.enabled' => false]);
 
         $this->artisan('elastic-audit:install', ['--activity' => true])
+            ->expectsChoice(self::STORAGE, [], self::STORAGE_CHOICES)
             ->expectsConfirmation(self::MIGRATE, 'yes')
             ->expectsOutputToContain('Activity logs table [audit_activity_logs] has the expected columns.')
             ->doesntExpectOutputToContain('php artisan migrate')
@@ -140,6 +177,7 @@ class InstallCommandTest extends TestCase
         config(['http_logs.enabled' => false, 'audit_database.connection' => 'missing']);
 
         $this->artisan('elastic-audit:install', ['--activity' => true])
+            ->expectsChoice(self::STORAGE, [], self::STORAGE_CHOICES)
             ->expectsConfirmation(self::MIGRATE, 'yes')
             ->expectsOutputToContain('Database connection [missing] not configured.')
             ->expectsOutputToContain('Stopped the database steps.')
