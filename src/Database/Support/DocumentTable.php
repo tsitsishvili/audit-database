@@ -8,6 +8,7 @@ use Carbon\CarbonImmutable;
 use Illuminate\Database\Connection;
 use Illuminate\Database\ConnectionInterface;
 use Illuminate\Database\Query\Builder;
+use JsonException;
 
 /**
  * The operations both database stores run on their table and that don't depend on the kind of record: upserts by
@@ -19,6 +20,21 @@ use Illuminate\Database\Query\Builder;
  */
 final class DocumentTable
 {
+    /**
+     * The most levels of arrays a record may nest and still be stored whole. The core decodes an HTTP body up to 511
+     * levels deep and a record holds it two levels down, which json_encode() refuses unless it is given a depth. This
+     * one is the Elasticsearch driver's, which is all its server takes, so both store the same records whole.
+     */
+    public const MAX_DEPTH = 1000;
+
+    /** json_decode() needs a depth one more than json_encode()'s to take the same value. */
+    private const DECODE_DEPTH = self::MAX_DEPTH + 1;
+
+    /** The levels kept of a record that could not be stored whole. */
+    private const KEPT_DEPTH = 64;
+
+    private const TOO_DEEP = '[removed by audit-database: nested more than 64 levels deep]';
+
     private const MAX_PER_PAGE = 200;
 
     /** Rows per upsert statement. */
@@ -43,13 +59,21 @@ final class DocumentTable
     ) {}
 
     /**
-     * A record as the `document` column holds it.
+     * A record as the `document` column holds it, which hit() can always read. One that JSON can't hold as it is,
+     * because it nests deeper than MAX_DEPTH or holds INF or NAN, loses only those parts: what lies past KEPT_DEPTH
+     * levels becomes a note, and the numbers become their names. Its row is written like any other, with the columns
+     * the record gives it, so such a record keeps neither itself nor the rows written with it out of the table.
      *
      * @param  array<string, mixed>  $record
      */
     public static function document(array $record): string
     {
-        return json_encode($record, self::JSON_FLAGS);
+        try {
+            return json_encode($record, self::JSON_FLAGS, self::MAX_DEPTH);
+        } catch (JsonException) {
+            // PARTIAL_OUTPUT wins over THROW: anything else JSON has no form for is stored as null.
+            return json_encode(self::reduced($record, self::KEPT_DEPTH), self::JSON_FLAGS | JSON_PARTIAL_OUTPUT_ON_ERROR, self::MAX_DEPTH);
+        }
     }
 
     /**
@@ -234,12 +258,46 @@ final class DocumentTable
     }
 
     /**
+     * A value that is $levels levels deep at most and holds no INF or NAN.
+     *
+     * @param  array<array-key, mixed>  $value
+     * @return array<array-key, mixed>
+     */
+    private static function reduced(array $value, int $levels): array
+    {
+        foreach ($value as $key => $item) {
+            if (is_array($item)) {
+                $value[$key] = $levels > 1 ? self::reduced($item, $levels - 1) : self::TOO_DEEP;
+            } elseif (is_object($item)) {
+                $value[$key] = self::plain($item, $levels - 1);
+            } elseif (is_float($item) && ! is_finite($item)) {
+                // Named here, not by a cast: PHP 8.5 warns when NAN is cast to a string, and Laravel makes that an exception.
+                $value[$key] = is_nan($item) ? 'NAN' : ($item > 0 ? 'INF' : '-INF');
+            }
+        }
+
+        return $value;
+    }
+
+    /**
+     * An object as json_encode() writes it, or the note when that is more than $levels levels deep. It writes an
+     * object by the object's own rules, so nothing can be taken out of one, and INF or NAN inside one is stored as 0.
+     */
+    private static function plain(object $item, int $levels): mixed
+    {
+        // PARTIAL_OUTPUT writes the object however deep it goes, and json_decode() takes one level less than its depth.
+        $plain = json_decode(json_encode($item, self::JSON_FLAGS | JSON_PARTIAL_OUTPUT_ON_ERROR), false, $levels + 1);
+
+        return json_last_error() === JSON_ERROR_NONE ? $plain : self::TOO_DEEP;
+    }
+
+    /**
      * @return array<string, mixed>
      */
     private function hit(object $row): array
     {
         /** @var array<string, mixed> $document */
-        $document = json_decode((string) $row->document, true, flags: JSON_THROW_ON_ERROR);
+        $document = json_decode((string) $row->document, true, self::DECODE_DEPTH, JSON_THROW_ON_ERROR);
 
         return $document + ['_id' => $row->event_id];
     }
