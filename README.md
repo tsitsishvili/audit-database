@@ -1,12 +1,29 @@
 # Elastic Audit for databases
 
-`tsitsishvili/audit-database` is the database storage driver for [Elastic Audit](https://github.com/tsitsishvili/audit-core).
-It stores HTTP and activity audit logs in MySQL 8+, MariaDB 10.6+, PostgreSQL 13+ or SQLite 3.35+, with no Elasticsearch
-needed. It requires [`tsitsishvili/audit-core`](https://github.com/tsitsishvili/audit-core), which Composer installs
-with it. Metrics, profiles and the trace page need the Elasticsearch driver.
+[![Tests](https://github.com/tsitsishvili/audit-database/actions/workflows/tests.yml/badge.svg)](https://github.com/tsitsishvili/audit-database/actions/workflows/tests.yml)
+[![Latest version](https://img.shields.io/packagist/v/tsitsishvili/audit-database)](https://packagist.org/packages/tsitsishvili/audit-database)
+[![License](https://img.shields.io/packagist/l/tsitsishvili/audit-database)](LICENSE)
+
+`tsitsishvili/audit-database` is the database storage driver for
+[Elastic Audit](https://github.com/tsitsishvili/audit-core#readme). It stores HTTP and activity audit logs in MySQL 8+,
+MariaDB 10.6+, PostgreSQL 13+ or SQLite 3.35+, with no Elasticsearch needed. It requires
+[`tsitsishvili/audit-core`](https://github.com/tsitsishvili/audit-core#readme) `^1.2`, which Composer installs with it.
+Performance monitoring (metrics, profiles and the spans on the trace page) needs the
+[Elasticsearch driver](https://github.com/tsitsishvili/elastic-audit#readme).
 
 This repository is the source of the package. Issues and pull requests are welcome here; the dashboards and the
-installer live in [`tsitsishvili/audit-core`](https://github.com/tsitsishvili/audit-core).
+installer live in [`tsitsishvili/audit-core`](https://github.com/tsitsishvili/audit-core#readme).
+
+## Packages
+
+Elastic Audit is one core and three storage drivers, each in its own repository:
+
+| Package | Role |
+|---|---|
+| [`tsitsishvili/audit-core`](https://github.com/tsitsishvili/audit-core#readme) | The core: capture, redaction, queued writes, dashboards, the MCP server, the installer and the health command |
+| [`tsitsishvili/elastic-audit`](https://github.com/tsitsishvili/elastic-audit#readme) | The Elasticsearch driver, and the metrics and profile store behind performance monitoring |
+| [`tsitsishvili/audit-database`](https://github.com/tsitsishvili/audit-database#readme) | The database driver: MySQL, MariaDB, PostgreSQL or SQLite. This repository |
+| [`tsitsishvili/audit-file`](https://github.com/tsitsishvili/audit-file#readme) | The file driver: daily JSON Lines files on one server |
 
 ## Install
 
@@ -17,7 +34,10 @@ php artisan elastic-audit:install
 
 The installer asks which subsystems to set up, writes their driver to `.env`, publishes the config and the migrations,
 and asks before it runs `php artisan migrate`. It does not set `AUDIT_DB_CONNECTION`, so set that first (see step 1)
-when the tables belong on another connection. To do it by hand instead:
+when the tables belong on another connection. `--http-driver=database` and `--activity-driver=database` answer without
+asking; audit-core's README lists the
+[installer's options](https://github.com/tsitsishvili/audit-core/blob/main/README.md#installer). Starting from the core
+alone, the installer can also fetch this package. To do it by hand instead:
 
 1. Publish the config, select the driver in `.env`, and point `AUDIT_DB_CONNECTION` at a dedicated connection from
    `config/database.php`, so audit writes never share the application's transactions or load. Left unset, the tables
@@ -52,6 +72,9 @@ when the tables belong on another connection. To do it by hand instead:
 
 4. Check the connection, tables and columns with `php artisan elastic-audit:health`.
 
+Then use the logging API as with any driver: `HttpLog::make(...)` for outgoing requests and `ActivityLog::record(...)`
+or the `ActivityLoggable` trait for activity. See [Documentation](#documentation).
+
 ## Configuration
 
 | Env variable | Config key | Default |
@@ -66,11 +89,54 @@ The migrations read the connection and the table names from `config/audit_databa
 before running `php artisan migrate`; the published migrations need no editing. The table names have no env variable.
 The driver reads the same names, so changing them after the migrations have run means renaming the tables too.
 
-## More
+## Documentation
 
-The guides for HTTP and activity logs live in
-[audit-core](https://github.com/tsitsishvili/audit-core#readme). The Elasticsearch driver and the upgrade notes are in
-[elastic-audit](https://github.com/tsitsishvili/elastic-audit#readme).
+The guides live in [audit-core](https://github.com/tsitsishvili/audit-core#readme), because every driver shares them:
+
+- [Database Storage](https://github.com/tsitsishvili/audit-core/blob/main/AUDIT_LOGS.md#database-storage): this driver
+  in depth. The [tables](https://github.com/tsitsishvili/audit-core/blob/main/AUDIT_LOGS.md#tables),
+  [retention and pruning](https://github.com/tsitsishvili/audit-core/blob/main/AUDIT_LOGS.md#database-retention-and-pruning),
+  the [health checks](https://github.com/tsitsishvili/audit-core/blob/main/AUDIT_LOGS.md#database-health) and the
+  [differences from Elasticsearch](https://github.com/tsitsishvili/audit-core/blob/main/AUDIT_LOGS.md#differences-from-elasticsearch).
+- [Audit Logs Guide](https://github.com/tsitsishvili/audit-core/blob/main/AUDIT_LOGS.md): logging outgoing requests and
+  incoming callbacks, the
+  [configuration reference](https://github.com/tsitsishvili/audit-core/blob/main/AUDIT_LOGS.md#configuration-reference),
+  redaction, queues, the dashboard and
+  [troubleshooting](https://github.com/tsitsishvili/audit-core/blob/main/AUDIT_LOGS.md#troubleshooting).
+- [Activity Logs Guide](https://github.com/tsitsishvili/audit-core/blob/main/ACTIVITY_LOGS.md): manual logging, the
+  `ActivityLoggable` trait and the activity dashboard.
+- [MCP Server Guide](https://github.com/tsitsishvili/audit-core/blob/main/MCP.md): the optional read-only MCP server.
+  Its tools read from this driver too.
+- [Metrics Guide](https://github.com/tsitsishvili/audit-core/blob/main/METRICS.md): performance monitoring, which needs
+  the [Elasticsearch driver](https://github.com/tsitsishvili/elastic-audit#performance-monitoring-storage) as its store.
+- [Agent Guide](https://github.com/tsitsishvili/audit-core/blob/main/AGENTS.md): the rules for AI coding agents
+  integrating Elastic Audit.
+
+Other storage: [elastic-audit](https://github.com/tsitsishvili/elastic-audit#readme) for Elasticsearch and
+[audit-file](https://github.com/tsitsishvili/audit-file#readme) for daily JSON Lines files. Records are never moved
+between stores: switching a subsystem to another driver starts it on an empty store.
+
+Project documents:
+
+- [Changelog](CHANGELOG.md)
+- audit-core's [Contributing guide](https://github.com/tsitsishvili/audit-core/blob/main/CONTRIBUTING.md) and
+  [Coding Standards](https://github.com/tsitsishvili/audit-core/blob/main/CODING_STANDARDS.md), which cover the
+  drivers too
+
+## Development
+
+```bash
+composer update
+composer test           # phpunit, on an in-memory SQLite database
+composer analyse        # phpstan
+composer format:test    # pint
+```
+
+To run the tests against a server, set `AUDIT_TEST_DB` to `mysql`, `mariadb` or `pgsql` and describe the server with
+`AUDIT_TEST_DB_HOST`, `AUDIT_TEST_DB_PORT`, `AUDIT_TEST_DB_DATABASE`, `AUDIT_TEST_DB_USERNAME` and
+`AUDIT_TEST_DB_PASSWORD`. The tests drop and recreate only the audit tables in that database. To work against a local
+checkout of audit-core, see its
+[Contributing guide](https://github.com/tsitsishvili/audit-core/blob/main/CONTRIBUTING.md#local-setup).
 
 ## License
 
