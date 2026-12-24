@@ -26,8 +26,8 @@ use Tsitsishvili\ElasticAudit\Storage\HttpLogOverviewBucket;
 final class DatabaseHttpLogStore implements HttpLogStore
 {
     /**
-     * The width in characters of each string column a filter or sort reads, as the migration creates them. Values are
-     * cut to fit (the full value stays in `document`); change this map and the migration together.
+     * The width in characters of each string column a filter or sort reads, as the migrations create them. Values are
+     * cut to fit (the full value stays in `document`); change this map and the migrations together.
      */
     public const COLUMN_WIDTHS = [
         'provider'          => 64,
@@ -38,6 +38,9 @@ final class DatabaseHttpLogStore implements HttpLogStore
         'service_name'      => 128,
         'execution_type'    => 32,
         'execution_name'    => 255,
+        'source_app'        => 64,
+        'source_runtime'    => 16,
+        'source_name'       => 80,
         'http_method'       => 16,
         'http_path'         => 1024,
         'http_status_class' => 8,
@@ -51,6 +54,9 @@ final class DatabaseHttpLogStore implements HttpLogStore
 
     /** Status classes in the overview, as many as the Elasticsearch store lists. */
     private const OVERVIEW_STATUS_CLASSES = 10;
+
+    /** Source names in the overview, as many as the Elasticsearch store lists. */
+    private const OVERVIEW_SOURCES = 20;
 
     /** A time bucket's totals before any slot is folded into it. */
     private const EMPTY_BUCKET = ['count' => 0, 'status_classes' => [], 'latency_sum' => 0, 'latency_count' => 0];
@@ -83,6 +89,9 @@ final class DatabaseHttpLogStore implements HttpLogStore
         'service'        => 'service_name',
         'execution_type' => 'execution_type',
         'execution_name' => 'execution_name',
+        'source'         => 'source_name',
+        'source_app'     => 'source_app',
+        'source_runtime' => 'source_runtime',
     ];
 
     private readonly DocumentTable $documents;
@@ -176,6 +185,7 @@ final class DatabaseHttpLogStore implements HttpLogStore
             latencyP95Ms: $this->latencyP95($filters, $latencyCount),
             providers: $this->providers($filters),
             buckets: $this->buckets($window->fill($totals, self::EMPTY_BUCKET)),
+            sources: $this->sources($filters),
         );
     }
 
@@ -183,10 +193,13 @@ final class DatabaseHttpLogStore implements HttpLogStore
     {
         // Capped as the Elasticsearch store caps them.
         return [
-            'providers'   => $this->documents->distinct('provider', 50),
-            'event_types' => $this->documents->distinct('event_type', 100),
-            'services'    => $this->documents->distinct('service_name', 100),
-            'executions'  => $this->documents->distinct('execution_type', 10),
+            'providers'       => $this->documents->distinct('provider', 50),
+            'event_types'     => $this->documents->distinct('event_type', 100),
+            'services'        => $this->documents->distinct('service_name', 100),
+            'executions'      => $this->documents->distinct('execution_type', 10),
+            'source_names'    => $this->documents->distinct('source_name', 200),
+            'source_apps'     => $this->documents->distinct('source_app', 50),
+            'source_runtimes' => $this->documents->distinct('source_runtime', 10),
         ];
     }
 
@@ -321,6 +334,32 @@ final class DatabaseHttpLogStore implements HttpLogStore
     }
 
     /**
+     * Records per source name, the most frequent first, ties in name order.
+     *
+     * @param  array<string, mixed>  $filters
+     * @return array<string, int>
+     */
+    private function sources(array $filters): array
+    {
+        $sources = [];
+
+        $rows = $this->filtered($filters)
+            ->whereNotNull('source_name')
+            ->selectRaw('source_name, count(*) as hits')
+            ->groupBy('source_name')
+            ->orderByDesc('hits')
+            ->orderBy('source_name')
+            ->limit(self::OVERVIEW_SOURCES)
+            ->get();
+
+        foreach ($rows as $row) {
+            $sources[(string) $row->source_name] = (int) $row->hits;
+        }
+
+        return $sources;
+    }
+
+    /**
      * The 95th percentile latency by nearest rank: the value at rank ceil(0.95 * n) among the n latencies in
      * ascending order, read with one ordered query that skips to it.
      *
@@ -408,6 +447,9 @@ final class DatabaseHttpLogStore implements HttpLogStore
             'service_name'      => $record['service']['name'],
             'execution_type'    => $record['execution']['type'],
             'execution_name'    => $record['execution']['name'],
+            'source_app'        => $record['source']['app'],
+            'source_runtime'    => $record['source']['runtime'],
+            'source_name'       => $record['source']['name'],
             'http_method'       => $record['http']['method'],
             'http_path'         => $record['http']['path'],
             'http_status_code'  => ColumnWidth::clamp($record['http']['status_code'], ColumnWidth::SMALL_INTEGER_MAX),

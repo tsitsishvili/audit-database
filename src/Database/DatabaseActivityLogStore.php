@@ -26,8 +26,8 @@ use Tsitsishvili\ElasticAudit\Storage\ActivityLogOverviewBucket;
 final class DatabaseActivityLogStore implements ActivityLogStore
 {
     /**
-     * The width in characters of each string column a filter or sort reads, as the migration creates them. Values are
-     * cut to fit (the full value stays in `document`); change this map and the migration together.
+     * The width in characters of each string column a filter or sort reads, as the migrations create them. Values are
+     * cut to fit (the full value stays in `document`); change this map and the migrations together.
      */
     public const COLUMN_WIDTHS = [
         'action'         => 255,
@@ -40,6 +40,9 @@ final class DatabaseActivityLogStore implements ActivityLogStore
         'service_name'   => 128,
         'execution_type' => 32,
         'execution_name' => 255,
+        'source_app'     => 64,
+        'source_runtime' => 16,
+        'source_name'    => 80,
     ];
 
     /** Actions in the overview, as many as the Elasticsearch store lists. */
@@ -47,6 +50,9 @@ final class DatabaseActivityLogStore implements ActivityLogStore
 
     /** Actor types in the overview, as many as the Elasticsearch store lists. */
     private const OVERVIEW_ACTOR_TYPES = 10;
+
+    /** Source names in the overview, as many as the Elasticsearch store lists. */
+    private const OVERVIEW_SOURCES = 20;
 
     /** A time bucket's counts before any slot is folded into it. */
     private const EMPTY_BUCKET = ['success' => 0, 'failure' => 0];
@@ -73,6 +79,9 @@ final class DatabaseActivityLogStore implements ActivityLogStore
         'service'        => 'service_name',
         'execution_type' => 'execution_type',
         'execution_name' => 'execution_name',
+        'source'         => 'source_name',
+        'source_app'     => 'source_app',
+        'source_runtime' => 'source_runtime',
     ];
 
     private readonly DocumentTable $documents;
@@ -158,6 +167,7 @@ final class DatabaseActivityLogStore implements ActivityLogStore
             distinctActions: $this->filtered($filters)->distinct()->count('action'),
             actorTypes: $this->actorTypes($filters),
             buckets: $buckets,
+            sources: $this->sources($filters),
         );
     }
 
@@ -165,11 +175,14 @@ final class DatabaseActivityLogStore implements ActivityLogStore
     {
         // Capped as the Elasticsearch store caps them.
         return [
-            'actions'      => $this->documents->distinct('action', 100),
-            'actor_types'  => $this->documents->distinct('actor_type', 10),
-            'entity_types' => $this->documents->distinct('entity_type', 50),
-            'services'     => $this->documents->distinct('service_name', 100),
-            'executions'   => $this->documents->distinct('execution_type', 10),
+            'actions'         => $this->documents->distinct('action', 100),
+            'actor_types'     => $this->documents->distinct('actor_type', 10),
+            'entity_types'    => $this->documents->distinct('entity_type', 50),
+            'services'        => $this->documents->distinct('service_name', 100),
+            'executions'      => $this->documents->distinct('execution_type', 10),
+            'source_names'    => $this->documents->distinct('source_name', 200),
+            'source_apps'     => $this->documents->distinct('source_app', 50),
+            'source_runtimes' => $this->documents->distinct('source_runtime', 10),
         ];
     }
 
@@ -296,6 +309,32 @@ final class DatabaseActivityLogStore implements ActivityLogStore
     }
 
     /**
+     * Records per source name, the most frequent first, ties in name order.
+     *
+     * @param  array<string, mixed>  $filters
+     * @return array<string, int>
+     */
+    private function sources(array $filters): array
+    {
+        $sources = [];
+
+        $rows = $this->filtered($filters)
+            ->whereNotNull('source_name')
+            ->selectRaw('source_name, count(*) as hits')
+            ->groupBy('source_name')
+            ->orderByDesc('hits')
+            ->orderBy('source_name')
+            ->limit(self::OVERVIEW_SOURCES)
+            ->get();
+
+        foreach ($rows as $row) {
+            $sources[(string) $row->source_name] = (int) $row->hits;
+        }
+
+        return $sources;
+    }
+
+    /**
      * The table row for a log, with every column taken from the record so the record stays the one source. String
      * columns hold copies cut to their width and numbers clamped to their column's range; the record in `document`
      * keeps every value whole.
@@ -321,6 +360,9 @@ final class DatabaseActivityLogStore implements ActivityLogStore
             'service_name'   => $record['service']['name'],
             'execution_type' => $record['execution']['type'],
             'execution_name' => $record['execution']['name'],
+            'source_app'     => $record['source']['app'],
+            'source_runtime' => $record['source']['runtime'],
+            'source_name'    => $record['source']['name'],
             'success'        => $record['success'],
             'retention_days' => $retentionDays,
             'expires_at'     => $retentionDays === null ? null : DocumentTable::datetime($occurredAt->addDays($retentionDays)),

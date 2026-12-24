@@ -7,7 +7,7 @@
 `tsitsishvili/audit-database` is the database storage driver for
 [Elastic Audit](https://github.com/tsitsishvili/audit-core#readme). It stores HTTP and activity audit logs in MySQL 8+,
 MariaDB 10.6+, PostgreSQL 13+ or SQLite 3.35+, with no Elasticsearch needed. It requires
-[`tsitsishvili/audit-core`](https://github.com/tsitsishvili/audit-core#readme) `^1.2`, which Composer installs with it.
+[`tsitsishvili/audit-core`](https://github.com/tsitsishvili/audit-core#readme) `^1.4`, which Composer installs with it.
 Performance monitoring (metrics, profiles and the spans on the trace page) needs the
 [Elasticsearch driver](https://github.com/tsitsishvili/elastic-audit#readme).
 
@@ -88,6 +88,37 @@ or the `ActivityLoggable` trait for activity. See [Documentation](#documentation
 The migrations read the connection and the table names from `config/audit_database.php` when they run, so set them
 before running `php artisan migrate`; the published migrations need no editing. The table names have no env variable.
 The driver reads the same names, so changing them after the migrations have run means renaming the tables too.
+
+## Upgrading to 1.3
+
+1.3 stores each record's source (the application, how it was running and the two together) in three new columns,
+`source_app`, `source_runtime` and `source_name`, on both tables. The new code needs them, so migrate before you
+deploy it:
+
+1. Re-run the installer. It publishes the new migration and keeps one copy of each migration you already have:
+
+    ```bash
+    php artisan elastic-audit:install
+    ```
+
+2. Add the columns:
+
+    ```bash
+    php artisan migrate
+    ```
+
+3. Deploy. Move the queue workers to the new code with the web processes or before them, never after: a worker on the
+   old code cannot read a log job queued by the new code. Such a job lands in `failed_jobs`, and
+   `php artisan queue:retry` recovers it once the worker is updated.
+
+Do not run `php artisan vendor:publish --tag=audit-database-migrations` again for this. It would copy the two
+create-table migrations under new dates, and `migrate` would stop on them because the tables exist. Copying the one new
+file, `2026_12_24_000000_add_source_columns_to_audit_log_tables.php`, from the package's `database/migrations` by hand
+also works; if your create-table migrations carry a later date than it, rename the copy to a date after theirs, so a new
+database runs them in order.
+
+The columns are nullable, so the old code keeps writing after the migration. `php artisan elastic-audit:health` fails
+while a table lacks the columns.
 
 ## Documentation
 

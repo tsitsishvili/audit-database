@@ -18,14 +18,14 @@ class MigrationsTest extends TestCase
 
         $this->assertTrue($schema->hasColumns('audit_http_logs', [
             'id', 'event_id', 'occurred_at', 'provider', 'event_type', 'direction', 'request_id', 'trace_id',
-            'service_name', 'execution_type', 'execution_name', 'http_method', 'http_path', 'http_status_code',
-            'http_status_class', 'http_latency_ms', 'http_timed_out', 'entity_type', 'entity_id', 'external_id',
-            'success', 'retention_days', 'expires_at', 'document',
+            'service_name', 'execution_type', 'execution_name', 'source_app', 'source_runtime', 'source_name',
+            'http_method', 'http_path', 'http_status_code', 'http_status_class', 'http_latency_ms', 'http_timed_out',
+            'entity_type', 'entity_id', 'external_id', 'success', 'retention_days', 'expires_at', 'document',
         ]));
         $this->assertTrue($schema->hasColumns('audit_activity_logs', [
             'id', 'event_id', 'occurred_at', 'action', 'actor_type', 'actor_id', 'entity_type', 'entity_id',
-            'request_id', 'trace_id', 'service_name', 'execution_type', 'execution_name', 'success',
-            'retention_days', 'expires_at', 'document',
+            'request_id', 'trace_id', 'service_name', 'execution_type', 'execution_name',
+            'source_app', 'source_runtime', 'source_name', 'success', 'retention_days', 'expires_at', 'document',
         ]));
     }
 
@@ -46,6 +46,9 @@ class MigrationsTest extends TestCase
             'provider,occurred_at',
             'request_id',
             'service_name,occurred_at',
+            'source_app,occurred_at',
+            'source_name,occurred_at',
+            'source_runtime,occurred_at',
             'success,occurred_at',
             'trace_id',
         ], $this->indexes('audit_http_logs'));
@@ -63,9 +66,51 @@ class MigrationsTest extends TestCase
             'occurred_at',
             'request_id',
             'service_name,occurred_at',
+            'source_app,occurred_at',
+            'source_name,occurred_at',
+            'source_runtime,occurred_at',
             'success,occurred_at',
             'trace_id',
         ], $this->indexes('audit_activity_logs'));
+    }
+
+    public function test_the_source_columns_are_added_to_tables_that_hold_rows_and_removed_again(): void
+    {
+        $connection = $this->app['db']->connection('audit');
+        $schema     = $connection->getSchemaBuilder();
+        $tables     = ['audit_http_logs', 'audit_activity_logs'];
+        $columns    = ['source_app', 'source_runtime', 'source_name'];
+
+        $this->migrateWithoutSourceColumns();
+
+        $before = [];
+
+        foreach ($tables as $table) {
+            $before[$table] = [$schema->getColumnListing($table), $this->indexes($table)];
+            $this->insertRow($table, 'before');
+        }
+
+        $this->migrateAuditDatabase();
+
+        foreach ($tables as $table) {
+            $this->assertTrue($schema->hasColumns($table, $columns));
+            // Code that does not know the columns yet keeps writing.
+            $this->insertRow($table, 'between');
+            $this->assertSame(2, $connection->table($table)->whereNull($columns)->count());
+        }
+
+        $this->artisan('migrate:rollback', [
+            '--database' => 'audit',
+            '--path'     => $this->auditMigrationsPath(),
+            '--realpath' => true,
+            '--step'     => 1,
+        ])->assertSuccessful();
+
+        foreach ($tables as $table) {
+            $this->assertSame($before[$table], [$schema->getColumnListing($table), $this->indexes($table)]);
+            $this->insertRow($table, 'after');
+            $this->assertSame(['before', 'between', 'after'], $connection->table($table)->orderBy('id')->pluck('event_id')->all());
+        }
     }
 
     public function test_table_names_come_from_config(): void
@@ -79,6 +124,8 @@ class MigrationsTest extends TestCase
         $this->assertTrue($schema->hasTable('custom_http'));
         $this->assertTrue($schema->hasTable('custom_activity'));
         $this->assertFalse($schema->hasTable('audit_http_logs'));
+        $this->assertTrue($schema->hasColumn('custom_http', 'source_name'));
+        $this->assertTrue($schema->hasColumn('custom_activity', 'source_name'));
     }
 
     public function test_migrations_run_on_the_configured_connection(): void
@@ -92,6 +139,15 @@ class MigrationsTest extends TestCase
     {
         $this->assertSame('audit_http_logs', config('audit_database.tables.http_logs'));
         $this->assertSame('audit_activity_logs', config('audit_database.tables.activity_logs'));
+    }
+
+    private function insertRow(string $table, string $eventId): void
+    {
+        $this->app['db']->connection('audit')->table($table)->insert([
+            'event_id'    => $eventId,
+            'occurred_at' => '2026-12-16 10:00:00.000',
+            'document'    => '{}',
+        ]);
     }
 
     /**
