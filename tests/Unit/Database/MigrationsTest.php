@@ -4,9 +4,11 @@ declare(strict_types=1);
 
 namespace Tsitsishvili\ElasticAudit\Tests\Unit\Database;
 
+use Illuminate\Database\Migrations\Migration;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Schema;
 use PHPUnit\Framework\Attributes\DataProvider;
+use RuntimeException;
 use Tsitsishvili\ElasticAudit\Tests\TestCase;
 use Tsitsishvili\ElasticAudit\Tests\Unit\Database\Concerns\UsesAuditDatabase;
 
@@ -114,8 +116,9 @@ class MigrationsTest extends TestCase
     }
 
     #[DataProvider('auditTables')]
-    public function test_the_source_columns_are_added_to_one_table_when_the_other_is_missing(string $missing, string $kept): void
+    public function test_a_missing_table_of_a_log_on_another_driver_is_skipped(string $missing, string $kept, string $log): void
     {
+        config()->set(['http_logs.driver' => 'database', 'activity_logs.driver' => 'database', "{$log}.driver" => 'elasticsearch']);
         $this->migrateWithoutSourceColumns();
         $schema = Schema::connection('audit');
         $schema->drop($missing);
@@ -128,8 +131,62 @@ class MigrationsTest extends TestCase
     }
 
     #[DataProvider('auditTables')]
-    public function test_the_source_columns_are_removed_from_one_table_when_the_other_is_missing(string $missing, string $kept): void
+    public function test_a_missing_table_of_a_log_on_the_database_driver_fails_the_migration(string $missing, string $kept, string $log): void
     {
+        // Only the log whose table is missing uses this driver; the other table is still upgraded.
+        config()->set(['http_logs.driver' => 'elasticsearch', 'activity_logs.driver' => 'elasticsearch', "{$log}.driver" => 'database']);
+        $this->migrateWithoutSourceColumns();
+        $schema = Schema::connection('audit');
+        $schema->drop($missing);
+
+        // Run by itself, because `migrate` undoes both tables when it fails on a server that can roll schema changes back.
+        $this->app['db']->setDefaultConnection('audit');
+        $error = null;
+
+        try {
+            $this->sourceColumnsMigration()->up();
+        } catch (RuntimeException $error) {
+        }
+
+        $this->assertNotNull($error, 'The migration skipped a table its log uses.');
+        $this->assertStringContainsString("[{$missing}]", $error->getMessage());
+        $this->assertStringContainsString('[audit] connection', $error->getMessage());
+        $this->assertStringContainsString('AUDIT_DB_CONNECTION', $error->getMessage());
+        $this->assertStringContainsString("tables.{$log} in config/audit_database.php", $error->getMessage());
+        $this->assertStringContainsString('Nothing was changed for that table', $error->getMessage());
+        $this->assertStringNotContainsString("[{$kept}]", $error->getMessage());
+        $this->assertFalse($schema->hasTable($missing));
+        $this->assertTrue($schema->hasColumns($kept, self::SOURCE_COLUMNS));
+        $this->assertSame(self::SOURCE_INDEXES, $this->sourceIndexes($kept));
+    }
+
+    public function test_a_failed_run_is_not_recorded_and_the_next_one_works_once_the_table_name_is_right(): void
+    {
+        config()->set(['http_logs.driver' => 'database', 'activity_logs.driver' => 'database']);
+        $this->migrateWithoutSourceColumns();
+        config()->set('audit_database.tables.http_logs', 'mistyped');
+
+        try {
+            $this->migrateAuditDatabase();
+            $this->fail('The migration skipped a table its log uses.');
+        } catch (RuntimeException $error) {
+            $this->assertStringContainsString('[mistyped]', $error->getMessage());
+        }
+
+        config()->set('audit_database.tables.http_logs', 'audit_http_logs');
+        $this->migrateAuditDatabase();
+
+        foreach (['audit_http_logs', 'audit_activity_logs'] as $table) {
+            $this->assertTrue(Schema::connection('audit')->hasColumns($table, self::SOURCE_COLUMNS));
+            $this->assertSame(self::SOURCE_INDEXES, $this->sourceIndexes($table));
+        }
+    }
+
+    #[DataProvider('auditTables')]
+    public function test_the_source_columns_are_removed_from_one_table_when_the_other_is_missing(string $missing, string $kept, string $log): void
+    {
+        // A rollback has nothing to undo on a missing table, whichever driver its log uses.
+        config()->set("{$log}.driver", 'database');
         $schema = Schema::connection('audit');
         $schema->drop($missing);
 
@@ -203,14 +260,29 @@ class MigrationsTest extends TestCase
         $this->assertFalse(Schema::connection('audit')->hasColumn('audit_http_logs', 'source_app'));
     }
 
+    public function test_pretending_on_an_empty_database_does_not_fail(): void
+    {
+        config()->set(['http_logs.driver' => 'database', 'activity_logs.driver' => 'database']);
+        $this->dropAuditTables();
+
+        $this->artisan('migrate', [
+            '--database' => 'audit',
+            '--path'     => $this->auditMigrationsPath(),
+            '--realpath' => true,
+            '--pretend'  => true,
+        ])->assertSuccessful();
+
+        $this->assertFalse(Schema::connection('audit')->hasTable('audit_http_logs'));
+    }
+
     /**
-     * @return iterable<string, array{string, string}>
+     * @return iterable<string, array{string, string, string}> the missing table, the other one, and the log of the missing one
      */
     public static function auditTables(): iterable
     {
-        yield 'no HTTP logs table' => ['audit_http_logs', 'audit_activity_logs'];
+        yield 'no HTTP logs table' => ['audit_http_logs', 'audit_activity_logs', 'http_logs'];
 
-        yield 'no activity logs table' => ['audit_activity_logs', 'audit_http_logs'];
+        yield 'no activity logs table' => ['audit_activity_logs', 'audit_http_logs', 'activity_logs'];
     }
 
     public function test_table_names_come_from_config(): void
@@ -239,6 +311,11 @@ class MigrationsTest extends TestCase
     {
         $this->assertSame('audit_http_logs', config('audit_database.tables.http_logs'));
         $this->assertSame('audit_activity_logs', config('audit_database.tables.activity_logs'));
+    }
+
+    private function sourceColumnsMigration(): Migration
+    {
+        return require $this->auditMigrationsPath().'/2026_12_24_000000_add_source_columns_to_audit_log_tables.php';
     }
 
     private function rollBackSourceColumns(): void

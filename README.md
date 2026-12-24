@@ -107,20 +107,39 @@ deploy it:
     php artisan migrate
     ```
 
-3. Deploy. Move the queue workers to the new code with the web processes or before them, never after: a worker on the
-   old code cannot read a log job queued by the new code. Such a job lands in `failed_jobs`, and
-   `php artisan queue:retry` recovers it once the worker is updated.
+3. Check the tables, still from the new code and before you deploy it. The command fails while a table lacks the
+   columns:
 
-Do not run `php artisan vendor:publish --tag=audit-database-migrations` again for this. It would copy the two
-create-table migrations under new dates, and `migrate` would stop on them because the tables exist. Copying the one new
+    ```bash
+    php artisan elastic-audit:health
+    ```
+
+4. Deploy. Move the queue workers to the new code with the web processes or before them, never after: a worker on the
+   old code cannot read any Elastic Audit job queued by the new code, whether it holds an HTTP log, an activity, metrics
+   or a profile. Such a job lands in `failed_jobs`, and `php artisan queue:retry` recovers it once the worker is
+   updated. This covers the workers of every queue these settings name: `HTTP_LOGS_QUEUE` (`http_logs.queue`),
+   `ACTIVITY_LOGS_QUEUE` (`activity_logs.queue`), `ELASTIC_AUDIT_METRICS_QUEUE` (`elastic_audit_metrics.queue`) and
+   `ELASTIC_AUDIT_PROFILES_QUEUE` (`elastic_audit_metrics.profiles.queue`).
+
+Then set `ELASTIC_AUDIT_SOURCE_APP` and, if you published the dashboard views, publish them again: audit-core's
+[changelog](https://github.com/tsitsishvili/audit-core/blob/main/CHANGELOG.md) has the whole upgrade order.
+
+Do not publish the migrations again for this, neither with `php artisan vendor:publish --tag=audit-database-migrations`
+nor with `--tag=elastic-audit-database`. Both would copy the two create-table migrations under new dates, and `migrate`
+would stop on them because the tables exist. Copying the one new
 file, `2026_12_24_000000_add_source_columns_to_audit_log_tables.php`, from the package's `database/migrations` by hand
 also works; if your create-table migrations carry a later date than it, rename the copy to a date after theirs, so a new
 database runs them in order.
 
-The columns are nullable, so the old code keeps writing after the migration. `php artisan elastic-audit:health` fails
-while a table lacks the columns. The migration adds three indexes to each table, which can take time on large log
-tables, so run it in a quiet period or with your database's online schema change tooling. It skips a table that is
-missing or already has the columns and their indexes, so it can be run again after a failure.
+The columns are nullable, so the old code keeps writing after the migration. The migration adds three indexes to each
+table, which can take time on large log tables, so run it in a quiet period or with your database's online schema change
+tooling. It leaves alone the columns and indexes a table already has, so it can be run again after a failure.
+
+A missing table is skipped only when its log uses another driver (`http_logs.driver` or `activity_logs.driver` is not
+`database`). When the log uses the database driver, the migration fails and names the table and the connection: check
+`AUDIT_DB_CONNECTION` and the table name in `config/audit_database.php`, then run `php artisan migrate` again. If a
+table was skipped by mistake, for example because its log's driver was not set yet, roll this migration back or delete
+its row from the `migrations` table, then run `php artisan migrate` again.
 
 ## Documentation
 
