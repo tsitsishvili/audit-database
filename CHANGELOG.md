@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+Both tables get new columns, so migrate before you deploy, and move the workers of every Elastic Audit queue before the
+web processes: see [Upgrading to 1.3](README.md#upgrading-to-13).
+
+### Added
+
+- The source of a record is stored in three nullable, indexed columns on both tables: `source_app`, `source_runtime` and
+  `source_name`. A new migration adds them, and `php artisan elastic-audit:install` publishes it without copying the
+  migrations an application already has. It leaves alone the columns and indexes a table already has, so it can be run
+  again after a failure. A missing table is skipped when its log uses another driver; when its log uses the database
+  driver, the migration fails and names the settings to check.
+- HTTP and activity logs can be filtered by `source`, `source_app` and `source_runtime`. The filter options list the
+  stored values, and the overviews count records per source name, the 20 largest first.
+
+### Changed
+
+- 1.3 requires `tsitsishvili/audit-core` ^1.4.
+- `php artisan elastic-audit:health` fails while a table lacks the source columns.
+
 ## [1.2.1] - 2026-12-24
 
 No change to the package's PHP code, config or migrations.

@@ -112,7 +112,7 @@ class InstallCommandTest extends TestCase
         $this->assertFileExists(config_path('audit_database.php'));
         $this->assertFileDoesNotExist(config_path('log_elasticsearch.php'));
         $this->assertSame(
-            ['create_audit_activity_logs_table.php', 'create_audit_http_logs_table.php'],
+            ['add_source_columns_to_audit_log_tables.php', 'create_audit_activity_logs_table.php', 'create_audit_http_logs_table.php'],
             collect($this->migrations())->map(fn (string $file): string => substr($file, 18))->sort()->values()->all(),
         );
     }
@@ -123,16 +123,43 @@ class InstallCommandTest extends TestCase
 
         $this->artisan('elastic-audit:install', $install)->assertSuccessful();
         $published = $this->migrations();
-        $this->assertCount(2, $published);
+        $this->assertCount(3, $published);
         // vendor:publish dates each migration it copies, so a later run gives the copies other names.
         $this->travel(1)->hours();
 
         $this->artisan('elastic-audit:install', $install)
             ->expectsOutputToContain('Kept '.database_path('migrations/'.$published[0]))
             ->expectsOutputToContain('Kept '.database_path('migrations/'.$published[1]))
+            ->expectsOutputToContain('Kept '.database_path('migrations/'.$published[2]))
             ->assertSuccessful();
 
         $this->assertSame($published, $this->migrations());
+    }
+
+    public function test_rerun_adds_only_the_migration_the_application_does_not_have(): void
+    {
+        // An application that published the two create migrations before the source columns existed.
+        $had = ['2026_12_17_090000_create_audit_http_logs_table.php', '2026_12_17_090001_create_audit_activity_logs_table.php'];
+        mkdir(database_path('migrations'), recursive: true);
+
+        foreach (['2026_12_16_000000_create_audit_http_logs_table.php', '2026_12_16_000001_create_audit_activity_logs_table.php'] as $i => $file) {
+            copy(__DIR__.'/../../database/migrations/'.$file, database_path('migrations/'.$had[$i]));
+        }
+
+        $this->travelTo('2027-01-15 12:00:00');
+
+        $this->artisan('elastic-audit:install', ['--http' => true, '--http-driver' => 'database', '--no-interaction' => true])
+            ->expectsOutputToContain('Kept '.database_path('migrations/'.$had[0]))
+            ->expectsOutputToContain('Kept '.database_path('migrations/'.$had[1]))
+            ->expectsOutputToContain('Published '.database_path('migrations/2027_01_15_'))
+            ->assertSuccessful();
+
+        $migrations = $this->migrations();
+
+        // The new one is dated after the two it alters, so it also runs last on an empty database.
+        $this->assertCount(3, $migrations);
+        $this->assertSame($had, array_slice($migrations, 0, 2));
+        $this->assertStringEndsWith('_add_source_columns_to_audit_log_tables.php', $migrations[2]);
     }
 
     public function test_a_storage_installed_for_another_environment_is_published_but_not_set_up(): void
@@ -146,7 +173,7 @@ class InstallCommandTest extends TestCase
 
         $this->assertFileExists(config_path('audit_database.php'));
         $this->assertSame(
-            ['create_audit_activity_logs_table.php', 'create_audit_http_logs_table.php'],
+            ['add_source_columns_to_audit_log_tables.php', 'create_audit_activity_logs_table.php', 'create_audit_http_logs_table.php'],
             collect($this->migrations())->map(fn (string $file): string => substr($file, 18))->sort()->values()->all(),
         );
         $this->assertFalse(Schema::hasTable('audit_activity_logs'));

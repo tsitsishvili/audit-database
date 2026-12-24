@@ -70,9 +70,27 @@ trait UsesAuditDatabase
             $this->dropAuditTables();
         }
 
+        $this->runAuditMigrations($this->auditMigrationsPath());
+    }
+
+    /**
+     * Recreates the audit tables as an application has them before the migration that adds the source columns.
+     */
+    protected function migrateWithoutSourceColumns(): void
+    {
+        $this->dropAuditTables();
+
+        $this->runAuditMigrations(glob($this->auditMigrationsPath().'/*_create_audit_*_logs_table.php') ?: []);
+    }
+
+    /**
+     * @param  string|list<string>  $path
+     */
+    private function runAuditMigrations(string|array $path): void
+    {
         $exitCode = Artisan::call('migrate', [
             '--database' => $this->auditConnection,
-            '--path'     => $this->auditMigrationsPath(),
+            '--path'     => $path,
             '--realpath' => true,
         ]);
 

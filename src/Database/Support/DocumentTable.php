@@ -12,7 +12,7 @@ use JsonException;
 
 /**
  * The operations both database stores run on their table and that don't depend on the kind of record: upserts by
- * `event_id`, paged and sorted reads, lookup by event id, distinct values and pruning.
+ * `event_id`, paged and sorted reads, lookup by event id, distinct values, counts per value and pruning.
  *
  * The table has an auto-increment `id`, a unique `event_id`, `occurred_at` and `expires_at` in UTC to the millisecond,
  * a column for each field a filter or sort reads, and the whole record as JSON text in `document`, which is what reads
@@ -181,6 +181,33 @@ final class DocumentTable
             : $this->query()->whereNotNull($column)->distinct()->orderBy($column)->limit($limit)->pluck($column)->all();
 
         return array_values(array_map(static fn (mixed $value): string => (string) $value, $values));
+    }
+
+    /**
+     * The $filtered rows counted per value of a column, without nulls: the $limit most frequent values, ties in value
+     * order as Elasticsearch's terms aggregation breaks them.
+     *
+     * @return array<string, int>
+     */
+    public function counts(Builder $filtered, string $column, int $limit): array
+    {
+        $rows = $filtered
+            ->whereNotNull($column)
+            ->select($column)
+            ->selectRaw('count(*) as hits')
+            ->groupBy($column)
+            ->orderByDesc('hits')
+            ->orderBy($column)
+            ->limit($limit)
+            ->get();
+
+        $counts = [];
+
+        foreach ($rows as $row) {
+            $counts[(string) $row->{$column}] = (int) $row->hits;
+        }
+
+        return $counts;
     }
 
     /**
