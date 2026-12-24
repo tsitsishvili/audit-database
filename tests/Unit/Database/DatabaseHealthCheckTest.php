@@ -78,6 +78,25 @@ class DatabaseHealthCheckTest extends TestCase
         );
     }
 
+    public function test_the_health_command_fails_until_the_source_columns_are_migrated(): void
+    {
+        $this->migrateWithoutSourceColumns();
+
+        $missing = 'is missing columns: source_app, source_runtime, source_name. Run php artisan migrate; to get a newer audit-database migration, re-run php artisan elastic-audit:install.';
+
+        $this->artisan('elastic-audit:health')
+            ->expectsOutputToContain("HTTP logs table [audit_http_logs] {$missing}")
+            ->expectsOutputToContain("Activity logs table [audit_activity_logs] {$missing}")
+            ->assertFailed();
+
+        $this->migrateAuditDatabase();
+
+        $this->artisan('elastic-audit:health')
+            ->expectsOutputToContain('HTTP logs table [audit_http_logs] has the expected columns.')
+            ->expectsOutputToContain('Activity logs table [audit_activity_logs] has the expected columns.')
+            ->assertSuccessful();
+    }
+
     public function test_an_unreachable_connection_skips_the_table_lines_and_leaks_no_details(): void
     {
         config(['database.connections.audit' => ['driver' => 'sqlite', 'database' => '/nonexistent-dir/secret-path/audit.sqlite', 'prefix' => '']]);

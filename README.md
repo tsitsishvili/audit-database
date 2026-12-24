@@ -7,7 +7,7 @@
 `tsitsishvili/audit-database` is the database storage driver for
 [Elastic Audit](https://github.com/tsitsishvili/audit-core#readme). It stores HTTP and activity audit logs in MySQL 8+,
 MariaDB 10.6+, PostgreSQL 13+ or SQLite 3.35+, with no Elasticsearch needed. It requires
-[`tsitsishvili/audit-core`](https://github.com/tsitsishvili/audit-core#readme) `^1.2`, which Composer installs with it.
+[`tsitsishvili/audit-core`](https://github.com/tsitsishvili/audit-core#readme) `^1.4`, which Composer installs with it.
 Performance monitoring (metrics, profiles and the spans on the trace page) needs the
 [Elasticsearch driver](https://github.com/tsitsishvili/elastic-audit#readme).
 
@@ -88,6 +88,58 @@ or the `ActivityLoggable` trait for activity. See [Documentation](#documentation
 The migrations read the connection and the table names from `config/audit_database.php` when they run, so set them
 before running `php artisan migrate`; the published migrations need no editing. The table names have no env variable.
 The driver reads the same names, so changing them after the migrations have run means renaming the tables too.
+
+## Upgrading to 1.3
+
+1.3 stores each record's source (the application, how it was running and the two together) in three new columns,
+`source_app`, `source_runtime` and `source_name`, on both tables. The new code needs them, so migrate before you
+deploy it:
+
+1. Re-run the installer. It publishes the new migration and keeps one copy of each migration you already have:
+
+    ```bash
+    php artisan elastic-audit:install
+    ```
+
+2. Add the columns:
+
+    ```bash
+    php artisan migrate
+    ```
+
+3. Check the tables, still from the new code and before you deploy it. The command fails while a table lacks the
+   columns:
+
+    ```bash
+    php artisan elastic-audit:health
+    ```
+
+4. Deploy. Move the queue workers to the new code with the web processes or before them, never after: a worker on the
+   old code cannot read any Elastic Audit job queued by the new code, whether it holds an HTTP log, an activity, metrics
+   or a profile. Such a job lands in `failed_jobs`, and `php artisan queue:retry` recovers it once the worker is
+   updated. This covers the workers of every queue these settings name: `HTTP_LOGS_QUEUE` (`http_logs.queue`),
+   `ACTIVITY_LOGS_QUEUE` (`activity_logs.queue`), `ELASTIC_AUDIT_METRICS_QUEUE` (`elastic_audit_metrics.queue`) and
+   `ELASTIC_AUDIT_PROFILES_QUEUE` (`elastic_audit_metrics.profiles.queue`).
+
+Then set `ELASTIC_AUDIT_SOURCE_APP` and, if you published the dashboard views, publish them again: audit-core's
+[changelog](https://github.com/tsitsishvili/audit-core/blob/main/CHANGELOG.md) has the whole upgrade order.
+
+Do not publish the migrations again for this, neither with `php artisan vendor:publish --tag=audit-database-migrations`
+nor with `--tag=elastic-audit-database`. Both would copy the two create-table migrations under new dates, and `migrate`
+would stop on them because the tables exist. Copying the one new
+file, `2026_12_24_000000_add_source_columns_to_audit_log_tables.php`, from the package's `database/migrations` by hand
+also works; if your create-table migrations carry a later date than it, rename the copy to a date after theirs, so a new
+database runs them in order.
+
+The columns are nullable, so the old code keeps writing after the migration. The migration adds three indexes to each
+table, which can take time on large log tables, so run it in a quiet period or with your database's online schema change
+tooling. It leaves alone the columns and indexes a table already has, so it can be run again after a failure.
+
+A missing table is skipped only when its log uses another driver (`http_logs.driver` or `activity_logs.driver` is not
+`database`). When the log uses the database driver, the migration fails and names the table and the connection: check
+`AUDIT_DB_CONNECTION` and the table name in `config/audit_database.php`, then run `php artisan migrate` again. If a
+table was skipped by mistake, for example because its log's driver was not set yet, roll this migration back or delete
+its row from the `migrations` table, then run `php artisan migrate` again.
 
 ## Documentation
 

@@ -17,19 +17,19 @@ use Tsitsishvili\ElasticAudit\Support\HealthReport;
  */
 final class DatabaseHealthCheck implements HealthCheck
 {
-    /** The columns the audit_http_logs migration creates. A test keeps this list equal to the migration. */
+    /** The columns the migrations give audit_http_logs. A test keeps this list equal to the migrations. */
     public const HTTP_LOG_COLUMNS = [
         'id', 'event_id', 'occurred_at', 'provider', 'event_type', 'direction', 'request_id', 'trace_id',
-        'service_name', 'execution_type', 'execution_name', 'http_method', 'http_path', 'http_status_code',
-        'http_status_class', 'http_latency_ms', 'http_timed_out', 'entity_type', 'entity_id', 'external_id',
-        'success', 'retention_days', 'expires_at', 'document',
+        'service_name', 'execution_type', 'execution_name', 'source_app', 'source_runtime', 'source_name',
+        'http_method', 'http_path', 'http_status_code', 'http_status_class', 'http_latency_ms', 'http_timed_out',
+        'entity_type', 'entity_id', 'external_id', 'success', 'retention_days', 'expires_at', 'document',
     ];
 
-    /** The columns the audit_activity_logs migration creates. A test keeps this list equal to the migration. */
+    /** The columns the migrations give audit_activity_logs. A test keeps this list equal to the migrations. */
     public const ACTIVITY_LOG_COLUMNS = [
         'id', 'event_id', 'occurred_at', 'action', 'actor_type', 'actor_id', 'entity_type', 'entity_id',
-        'request_id', 'trace_id', 'service_name', 'execution_type', 'execution_name', 'success',
-        'retention_days', 'expires_at', 'document',
+        'request_id', 'trace_id', 'service_name', 'execution_type', 'execution_name',
+        'source_app', 'source_runtime', 'source_name', 'success', 'retention_days', 'expires_at', 'document',
     ];
 
     public function __construct(private readonly AuditStores $stores) {}

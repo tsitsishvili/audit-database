@@ -230,6 +230,65 @@ final class DatabaseActivityLogStoreTest extends ActivityLogStoreContractTest
         $this->assertSame($expected + ['_id' => $numbers->eventId], $this->store()->find($numbers->eventId));
     }
 
+    public function test_the_source_is_stored_in_its_columns(): void
+    {
+        $orders     = LogDataFactory::activity(['source' => LogDataFactory::source(sourceApp: 'orders', sourceRuntime: 'queue')]);
+        $sourceless = LogDataFactory::activity(['source' => null]);
+
+        $this->store()->writeMany([$orders, $sourceless]);
+
+        $rows = $this->audit()->table('audit_activity_logs')->get(['event_id', 'source_app', 'source_runtime', 'source_name'])->keyBy('event_id');
+
+        $this->assertSame(
+            ['event_id' => $orders->eventId, 'source_app' => 'orders', 'source_runtime' => 'queue', 'source_name' => 'orders:queue'],
+            (array) $rows[$orders->eventId],
+        );
+        $this->assertSame(
+            ['event_id' => $sourceless->eventId, 'source_app' => null, 'source_runtime' => null, 'source_name' => null],
+            (array) $rows[$sourceless->eventId],
+        );
+    }
+
+    public function test_source_filter_options_are_capped(): void
+    {
+        $rows = [];
+
+        for ($i = 0; $i < 201; $i++) {
+            $rows[] = LogDataFactory::activity([
+                'source' => LogDataFactory::source(sourceApp: sprintf('app-%03d', $i), sourceRuntime: sprintf('runtime-%03d', $i)),
+            ]);
+        }
+
+        $this->store()->writeMany($rows);
+
+        $options = $this->store()->filterOptions();
+
+        $this->assertCount(200, $options['source_names']);
+        $this->assertCount(50, $options['source_apps']);
+        $this->assertCount(10, $options['source_runtimes']);
+    }
+
+    #[Group('overview')]
+    public function test_overview_lists_the_top_sources(): void
+    {
+        // 25 sources with one record each, except the last, which has two: it comes first, then ties in name order.
+        $rows = [LogDataFactory::activity(['source' => LogDataFactory::source(sourceApp: 'app-24')])];
+
+        for ($i = 24; $i >= 0; $i--) {
+            $rows[] = LogDataFactory::activity(['source' => LogDataFactory::source(sourceApp: sprintf('app-%02d', $i))]);
+        }
+
+        $this->store()->writeMany($rows);
+
+        $expected = ['app-24:http' => 2];
+
+        foreach (range(0, 18) as $i) {
+            $expected[sprintf('app-%02d:http', $i)] = 1;
+        }
+
+        $this->assertSame($expected, $this->store()->overview([])->sources);
+    }
+
     public function test_column_widths_match_the_migration(): void
     {
         $columns = [];
@@ -344,8 +403,8 @@ final class DatabaseActivityLogStoreTest extends ActivityLogStoreContractTest
             $this->audit()->flushQueryLog();
         }
 
-        // Time buckets, top actions, distinct actions and actor types: each groups or counts in SQL, none reads rows.
-        $this->assertCount(4, $queries);
+        // Time buckets, top actions, distinct actions, actor types and sources: each groups or counts in SQL, none reads rows.
+        $this->assertCount(5, $queries);
 
         foreach ($queries as $query) {
             $this->assertStringNotContainsString('document', $query);
