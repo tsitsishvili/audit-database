@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-24
+
 Both tables get new columns, so migrate before you deploy, and move the workers of every Elastic Audit queue before the
 web processes: see [Upgrading to 1.3](README.md#upgrading-to-13).
 
