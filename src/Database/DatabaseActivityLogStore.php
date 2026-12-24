@@ -290,22 +290,7 @@ final class DatabaseActivityLogStore implements ActivityLogStore
      */
     private function actorTypes(array $filters): array
     {
-        $types = [];
-
-        $rows = $this->filtered($filters)
-            ->whereNotNull('actor_type')
-            ->selectRaw('actor_type, count(*) as hits')
-            ->groupBy('actor_type')
-            ->orderByDesc('hits')
-            ->orderBy('actor_type')
-            ->limit(self::OVERVIEW_ACTOR_TYPES)
-            ->get();
-
-        foreach ($rows as $row) {
-            $types[(string) $row->actor_type] = (int) $row->hits;
-        }
-
-        return $types;
+        return $this->documents->counts($this->filtered($filters), 'actor_type', self::OVERVIEW_ACTOR_TYPES);
     }
 
     /**
@@ -316,22 +301,7 @@ final class DatabaseActivityLogStore implements ActivityLogStore
      */
     private function sources(array $filters): array
     {
-        $sources = [];
-
-        $rows = $this->filtered($filters)
-            ->whereNotNull('source_name')
-            ->selectRaw('source_name, count(*) as hits')
-            ->groupBy('source_name')
-            ->orderByDesc('hits')
-            ->orderBy('source_name')
-            ->limit(self::OVERVIEW_SOURCES)
-            ->get();
-
-        foreach ($rows as $row) {
-            $sources[(string) $row->source_name] = (int) $row->hits;
-        }
-
-        return $sources;
+        return $this->documents->counts($this->filtered($filters), 'source_name', self::OVERVIEW_SOURCES);
     }
 
     /**

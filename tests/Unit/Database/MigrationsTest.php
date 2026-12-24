@@ -4,13 +4,19 @@ declare(strict_types=1);
 
 namespace Tsitsishvili\ElasticAudit\Tests\Unit\Database;
 
+use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Schema;
+use PHPUnit\Framework\Attributes\DataProvider;
 use Tsitsishvili\ElasticAudit\Tests\TestCase;
 use Tsitsishvili\ElasticAudit\Tests\Unit\Database\Concerns\UsesAuditDatabase;
 
 class MigrationsTest extends TestCase
 {
     use UsesAuditDatabase;
+
+    private const SOURCE_COLUMNS = ['source_app', 'source_runtime', 'source_name'];
+
+    private const SOURCE_INDEXES = ['source_app,occurred_at', 'source_name,occurred_at', 'source_runtime,occurred_at'];
 
     public function test_migrations_create_both_tables_with_the_expected_columns(): void
     {
@@ -79,7 +85,6 @@ class MigrationsTest extends TestCase
         $connection = $this->app['db']->connection('audit');
         $schema     = $connection->getSchemaBuilder();
         $tables     = ['audit_http_logs', 'audit_activity_logs'];
-        $columns    = ['source_app', 'source_runtime', 'source_name'];
 
         $this->migrateWithoutSourceColumns();
 
@@ -93,24 +98,119 @@ class MigrationsTest extends TestCase
         $this->migrateAuditDatabase();
 
         foreach ($tables as $table) {
-            $this->assertTrue($schema->hasColumns($table, $columns));
+            $this->assertTrue($schema->hasColumns($table, self::SOURCE_COLUMNS));
             // Code that does not know the columns yet keeps writing.
             $this->insertRow($table, 'between');
-            $this->assertSame(2, $connection->table($table)->whereNull($columns)->count());
+            $this->assertSame(2, $connection->table($table)->whereNull(self::SOURCE_COLUMNS)->count());
         }
 
-        $this->artisan('migrate:rollback', [
-            '--database' => 'audit',
-            '--path'     => $this->auditMigrationsPath(),
-            '--realpath' => true,
-            '--step'     => 1,
-        ])->assertSuccessful();
+        $this->rollBackSourceColumns();
 
         foreach ($tables as $table) {
             $this->assertSame($before[$table], [$schema->getColumnListing($table), $this->indexes($table)]);
             $this->insertRow($table, 'after');
             $this->assertSame(['before', 'between', 'after'], $connection->table($table)->orderBy('id')->pluck('event_id')->all());
         }
+    }
+
+    #[DataProvider('auditTables')]
+    public function test_the_source_columns_are_added_to_one_table_when_the_other_is_missing(string $missing, string $kept): void
+    {
+        $this->migrateWithoutSourceColumns();
+        $schema = Schema::connection('audit');
+        $schema->drop($missing);
+
+        $this->migrateAuditDatabase();
+
+        $this->assertFalse($schema->hasTable($missing));
+        $this->assertTrue($schema->hasColumns($kept, self::SOURCE_COLUMNS));
+        $this->assertSame(self::SOURCE_INDEXES, $this->sourceIndexes($kept));
+    }
+
+    #[DataProvider('auditTables')]
+    public function test_the_source_columns_are_removed_from_one_table_when_the_other_is_missing(string $missing, string $kept): void
+    {
+        $schema = Schema::connection('audit');
+        $schema->drop($missing);
+
+        $this->rollBackSourceColumns();
+
+        $this->assertFalse($schema->hasTable($missing));
+        $this->assertSame([], array_values(array_intersect(self::SOURCE_COLUMNS, $schema->getColumnListing($kept))));
+        $this->assertSame([], $this->sourceIndexes($kept));
+    }
+
+    public function test_adding_the_source_columns_again_changes_nothing(): void
+    {
+        $schema = Schema::connection('audit');
+        $state  = fn (): array => array_map(
+            fn (string $table): array => [$schema->getColumns($table), $this->indexes($table)],
+            ['audit_http_logs', 'audit_activity_logs'],
+        );
+        $before = $state();
+
+        $this->forgetSourceColumnsMigration();
+        $this->migrateAuditDatabase();
+
+        $this->assertSame($before, $state());
+    }
+
+    public function test_a_run_that_stopped_part_way_is_completed_by_the_next_and_can_be_rolled_back(): void
+    {
+        // MySQL keeps what a failed migration already changed: here one table lacks two indexes, the other everything.
+        $schema = Schema::connection('audit');
+        $this->migrateWithoutSourceColumns();
+        $schema->table('audit_http_logs', function (Blueprint $table): void {
+            $table->string('source_app', 64)->nullable();
+            $table->string('source_runtime', 16)->nullable();
+            $table->string('source_name', 80)->nullable();
+            $table->index(['source_app', 'occurred_at']);
+        });
+
+        $this->migrateAuditDatabase();
+
+        foreach (['audit_http_logs', 'audit_activity_logs'] as $table) {
+            $this->assertTrue($schema->hasColumns($table, self::SOURCE_COLUMNS));
+            $this->assertSame(self::SOURCE_INDEXES, $this->sourceIndexes($table));
+        }
+
+        // The same for a rollback that stopped after one table.
+        $schema->table('audit_http_logs', function (Blueprint $table): void {
+            $table->dropIndex(['source_app', 'occurred_at']);
+            $table->dropIndex(['source_runtime', 'occurred_at']);
+            $table->dropIndex(['source_name', 'occurred_at']);
+            $table->dropColumn(self::SOURCE_COLUMNS);
+        });
+
+        $this->rollBackSourceColumns();
+
+        foreach (['audit_http_logs', 'audit_activity_logs'] as $table) {
+            $this->assertSame([], array_values(array_intersect(self::SOURCE_COLUMNS, $schema->getColumnListing($table))));
+        }
+    }
+
+    public function test_pretending_to_add_the_source_columns_shows_the_statements(): void
+    {
+        $this->migrateWithoutSourceColumns();
+
+        $this->artisan('migrate', [
+            '--database' => 'audit',
+            '--path'     => $this->auditMigrationsPath(),
+            '--realpath' => true,
+            '--pretend'  => true,
+        ])->expectsOutputToContain('audit_http_logs_source_app_occurred_at_index')->assertSuccessful();
+
+        $this->assertFalse(Schema::connection('audit')->hasColumn('audit_http_logs', 'source_app'));
+    }
+
+    /**
+     * @return iterable<string, array{string, string}>
+     */
+    public static function auditTables(): iterable
+    {
+        yield 'no HTTP logs table' => ['audit_http_logs', 'audit_activity_logs'];
+
+        yield 'no activity logs table' => ['audit_activity_logs', 'audit_http_logs'];
     }
 
     public function test_table_names_come_from_config(): void
@@ -139,6 +239,32 @@ class MigrationsTest extends TestCase
     {
         $this->assertSame('audit_http_logs', config('audit_database.tables.http_logs'));
         $this->assertSame('audit_activity_logs', config('audit_database.tables.activity_logs'));
+    }
+
+    private function rollBackSourceColumns(): void
+    {
+        $this->artisan('migrate:rollback', [
+            '--database' => 'audit',
+            '--path'     => $this->auditMigrationsPath(),
+            '--realpath' => true,
+            '--step'     => 1,
+        ])->assertSuccessful();
+    }
+
+    /** Leaves the tables as they are, so the next migrate runs the migration on them again. */
+    private function forgetSourceColumnsMigration(): void
+    {
+        $deleted = $this->app['db']->connection('audit')->table('migrations')
+            ->where('migration', '2026_12_24_000000_add_source_columns_to_audit_log_tables')
+            ->delete();
+
+        $this->assertSame(1, $deleted);
+    }
+
+    /** @return list<string> */
+    private function sourceIndexes(string $table): array
+    {
+        return array_values(array_filter($this->indexes($table), static fn (string $index): bool => str_starts_with($index, 'source_')));
     }
 
     private function insertRow(string $table, string $eventId): void

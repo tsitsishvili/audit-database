@@ -341,22 +341,7 @@ final class DatabaseHttpLogStore implements HttpLogStore
      */
     private function sources(array $filters): array
     {
-        $sources = [];
-
-        $rows = $this->filtered($filters)
-            ->whereNotNull('source_name')
-            ->selectRaw('source_name, count(*) as hits')
-            ->groupBy('source_name')
-            ->orderByDesc('hits')
-            ->orderBy('source_name')
-            ->limit(self::OVERVIEW_SOURCES)
-            ->get();
-
-        foreach ($rows as $row) {
-            $sources[(string) $row->source_name] = (int) $row->hits;
-        }
-
-        return $sources;
+        return $this->documents->counts($this->filtered($filters), 'source_name', self::OVERVIEW_SOURCES);
     }
 
     /**

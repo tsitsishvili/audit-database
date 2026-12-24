@@ -13,7 +13,8 @@ Both tables get new columns, so migrate before you deploy: see [Upgrading to 1.3
 
 - The source of a record is stored in three nullable, indexed columns on both tables: `source_app`, `source_runtime`
   and `source_name`. A new migration adds them, and `php artisan elastic-audit:install` publishes it without copying
-  the migrations an application already has.
+  the migrations an application already has. It skips a table that is missing or already has the columns and their
+  indexes, so it can be run again after a failure.
 - HTTP and activity logs can be filtered by `source`, `source_app` and `source_runtime`. The filter options list the
   stored values, and the overviews count records per source name, the 20 largest first.
 

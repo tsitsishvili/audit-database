@@ -118,7 +118,9 @@ also works; if your create-table migrations carry a later date than it, rename t
 database runs them in order.
 
 The columns are nullable, so the old code keeps writing after the migration. `php artisan elastic-audit:health` fails
-while a table lacks the columns.
+while a table lacks the columns. The migration adds three indexes to each table, which can take time on large log
+tables, so run it in a quiet period or with your database's online schema change tooling. It skips a table that is
+missing or already has the columns and their indexes, so it can be run again after a failure.
 
 ## Documentation
 

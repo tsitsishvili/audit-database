@@ -242,6 +242,21 @@ final class DocumentTableTest extends TestCase
         $this->assertSame(['a', 'b'], $this->documents()->distinct('action', 2));
     }
 
+    public function test_counts_lists_the_most_frequent_filtered_values_without_nulls_up_to_the_limit(): void
+    {
+        $rows = [];
+
+        foreach (['c', 'c', 'c', 'b', 'a', 'd', null, null, null, null, 'excluded', 'excluded'] as $i => $action) {
+            $rows[] = $this->row("row-{$i}", action: $action);
+        }
+
+        $this->documents()->upsert($rows);
+
+        $filtered = $this->documents()->query()->whereNotIn('event_id', ['row-10', 'row-11']);
+
+        $this->assertSame(['c' => 3, 'a' => 1, 'b' => 1], $this->documents()->counts($filtered, 'action', 3));
+    }
+
     public function test_distinct_matches_the_plain_distinct_query_and_skip_scans_on_postgresql(): void
     {
         $actions = ['', 'Zeta', 'alpha', 'Alpha', 'beta', 'ünïcode', '日本', 'alpha', 'beta', 'beta', '10', '9'];
