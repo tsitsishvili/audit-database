@@ -3,6 +3,13 @@
 [![Tests](https://github.com/tsitsishvili/audit-database/actions/workflows/tests.yml/badge.svg)](https://github.com/tsitsishvili/audit-database/actions/workflows/tests.yml)
 [![Latest version](https://img.shields.io/packagist/v/tsitsishvili/audit-database)](https://packagist.org/packages/tsitsishvili/audit-database)
 [![License](https://img.shields.io/packagist/l/tsitsishvili/audit-database)](LICENSE)
+[![PHP](https://img.shields.io/packagist/dependency-v/tsitsishvili/audit-database/php?logo=php&logoColor=white&color=777BB4)](https://packagist.org/packages/tsitsishvili/audit-database)
+[![Laravel](https://img.shields.io/packagist/dependency-v/tsitsishvili/audit-core/laravel/framework?label=laravel&logo=laravel&logoColor=white&color=FF2D20)](https://packagist.org/packages/tsitsishvili/audit-core)
+
+[![MySQL](https://img.shields.io/badge/mysql-8%2B-4479A1?logo=mysql&logoColor=white)](#install)
+[![MariaDB](https://img.shields.io/badge/mariadb-10.6%2B-003545?logo=mariadb&logoColor=white)](#install)
+[![PostgreSQL](https://img.shields.io/badge/postgresql-13%2B-4169E1?logo=postgresql&logoColor=white)](#install)
+[![SQLite](https://img.shields.io/badge/sqlite-3.35%2B-003B57?logo=sqlite&logoColor=white)](#install)
 
 `tsitsishvili/audit-database` is the database storage driver for
 [Elastic Audit](https://github.com/tsitsishvili/audit-core#readme). It stores HTTP and activity audit logs in MySQL 8+,
