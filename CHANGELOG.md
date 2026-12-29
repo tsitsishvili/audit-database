@@ -7,7 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-Two new tables, so re-run the installer and migrate: see [Upgrading to 1.4](README.md#upgrading-to-14).
+Two new tables, so re-run the installer and migrate before the new code serves requests: see
+[Upgrading to 1.4](README.md#upgrading-to-14).
 
 ### Added
 
@@ -21,12 +22,17 @@ Two new tables, so re-run the installer and migrate: see [Upgrading to 1.4](READ
 ### Changed
 
 - 1.4 requires `tsitsishvili/audit-core` ^1.5.
-- With the Elasticsearch driver installed for performance data and `ACTIVITY_LOGS_DRIVER=database`, performance data
-  moves to the database on updating, unless `ELASTIC_AUDIT_METRICS_DRIVER` is set or the published
-  `config/elastic_audit_metrics.php` has `elasticsearch` as the default of its `driver` key (a copy without that key,
-  or without a default, does not count). To keep it in Elasticsearch, set
-  `ELASTIC_AUDIT_METRICS_DRIVER=elasticsearch` before updating. An application with only its HTTP logs in the database
-  does not move.
+- Without a driver setting, performance data goes to the first of the activity logs' storage and the HTTP logs' storage
+  that can hold it, and the database now can. With the Elasticsearch driver installed and
+  `ACTIVITY_LOGS_DRIVER=database`, performance data therefore moves to the database on updating, unless
+  `ELASTIC_AUDIT_METRICS_DRIVER` is set or the published `config/elastic_audit_metrics.php` has `elasticsearch` as the
+  default of its `driver` key (a copy without that key, or without a default, does not count). With only the HTTP logs in the database it moves too when the activity logs are
+  on a driver that cannot hold performance data, such as an `audit-file` older than 1.3. To keep it in Elasticsearch,
+  set `ELASTIC_AUDIT_METRICS_DRIVER=elasticsearch` before updating either driver.
+- An application that already has `ELASTIC_AUDIT_METRICS_ENABLED=true`, but had no store for its performance data and so
+  captured nothing, starts capturing to the database as soon as this version is deployed when the database is its
+  configured metrics driver or, with none configured, the storage its logs use: migrate first, or prevent it with
+  `ELASTIC_AUDIT_METRICS_ENABLED=false` or another driver in `ELASTIC_AUDIT_METRICS_DRIVER`.
 - A failed write to an audit table no longer puts the record in the exception message, the log or `failed_jobs`. A write
   of any of the four stores (HTTP logs, activity logs, metrics, profiles) now throws
   `Tsitsishvili\ElasticAudit\Database\Support\WriteFailed`, which names the table and the database's error codes and
