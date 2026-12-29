@@ -19,6 +19,13 @@ use Tsitsishvili\ElasticAudit\Storage\FunctionComparison;
  */
 final class FunctionAggregate
 {
+    /**
+     * The most rows the trend query may return, one per function and 15-minute slot with calls. The MySQL and
+     * PostgreSQL drivers hold the whole result in PHP's memory, and a year of busy functions is millions of rows that
+     * fold into few enough points.
+     */
+    public const MAX_TREND_ROWS = 500_000;
+
     /** The spans that measure application code: measured explicitly, or estimated from a profile. */
     private const FUNCTION_TYPES = [MetricData::TYPE_APP_FUNCTION, MetricData::TYPE_APP_FUNCTION_PROFILED];
 
@@ -32,10 +39,12 @@ final class FunctionAggregate
 
     /**
      * @param  Closure(array<string, mixed>): Builder  $filtered  a query for the metrics rows the filters select
+     * @param  int  $maxTrendRows  lowered by tests
      */
     public function __construct(
         private readonly ConnectionInterface $connection,
         private readonly Closure $filtered,
+        private readonly int $maxTrendRows = self::MAX_TREND_ROWS,
     ) {}
 
     /**
@@ -166,8 +175,9 @@ final class FunctionAggregate
      * The calls of each named function per bucket of the window. The functions share one window, so without both a
      * `from` and a `to` every trend runs from the first bucket any of them was called in to the last.
      *
-     * Empty when the trends would hold more than FunctionComparison::MAX_TREND_POINTS points in all: a long window would
-     * otherwise exhaust PHP's memory, which no caller can catch.
+     * Empty when the trends would hold more than FunctionComparison::MAX_TREND_POINTS points in all, or when their query
+     * returns more than MAX_TREND_ROWS rows: a long window would otherwise exhaust PHP's memory, which no caller can
+     * catch.
      *
      * @param  array<string, mixed>  $filters
      * @param  list<string>  $names
@@ -183,20 +193,28 @@ final class FunctionAggregate
 
         $slot  = OverviewBuckets::slotExpression($this->connection, 'occurred_at');
         $calls = $totals = $trends = [];
+        $read  = 0;
 
         // A row for every function in every slot it was called in, read one at a time so that PHP builds no object for
-        // each at once. The MySQL and PostgreSQL drivers still buffer the whole result first.
+        // each at once. The MySQL and PostgreSQL drivers still buffer the whole result first, so the query stops one row
+        // past the limit. Which rows it returns then does not matter, because none is used.
         $rows = $this->filteredFunctions($filters, $names)
             ->selectRaw("name, {$slot} as slot_start, count(*) as hits")
             ->groupBy('name')
             ->groupByRaw($slot)
+            ->limit($this->maxTrendRows + 1)
             ->cursor();
 
         foreach ($rows as $row) {
+            if (++$read > $this->maxTrendRows) {
+                return [];
+            }
+
             $name  = (string) $row->name;
             $start = $window->bucketOf((int) $row->slot_start);
 
-            // Without both a `from` and a `to` only the rows tell how long the window is, and each new bucket may widen it.
+            // Each new bucket may widen the window: without both a `from` and a `to` only the rows tell how long it is, and
+            // one that ends on a bare date takes in rows of that day past its last bucket.
             if (! isset($totals[$start]) && $tooLong()) {
                 return [];
             }
