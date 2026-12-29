@@ -530,6 +530,15 @@ final class DatabaseHttpLogStoreTest extends HttpLogStoreContractTest
         );
     }
 
+    public function test_a_failed_write_does_not_carry_the_log_in_its_error(): void
+    {
+        $data  = LogDataFactory::http(['entityId' => 'a-secret-the-error-must-not-hold']);
+        $store = $this->store();
+        Schema::connection($this->auditConnection)->drop('audit_http_logs');
+
+        $this->assertFailedWriteKeepsTheRecordToItself(static fn () => $store->write($data), 'audit_http_logs', 'a-secret-the-error-must-not-hold');
+    }
+
     protected static function driverProviders(): array
     {
         return [DatabaseServiceProvider::class];

@@ -8,6 +8,7 @@ use Carbon\CarbonImmutable;
 use Illuminate\Database\Connection;
 use Illuminate\Database\ConnectionInterface;
 use Illuminate\Database\Query\Builder;
+use Illuminate\Database\QueryException;
 use JsonException;
 
 /**
@@ -97,6 +98,8 @@ final class DocumentTable
      * WRITE_CHUNK_BYTES of documents. Every row has the same columns, the key and `document` among them.
      *
      * @param  iterable<array<string, mixed>>  $rows
+     *
+     * @throws WriteFailed
      */
     public function upsert(iterable $rows): void
     {
@@ -108,7 +111,11 @@ final class DocumentTable
         }
 
         foreach ($this->chunks(array_values($unique)) as $chunk) {
-            $this->query()->upsert($chunk, [$this->key], array_values(array_diff(array_keys($chunk[0]), [$this->key])));
+            try {
+                $this->query()->upsert($chunk, [$this->key], array_values(array_diff(array_keys($chunk[0]), [$this->key])));
+            } catch (QueryException $e) {
+                throw WriteFailed::for($this->table, $e);
+            }
         }
     }
 

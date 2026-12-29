@@ -305,6 +305,16 @@ final class DocumentTableTest extends TestCase
         $this->assertSame([], $this->documents()->distinct('action', 10, ['actor_type' => 'nobody']));
     }
 
+    public function test_a_failed_upsert_reports_the_table_and_error_code_without_the_rows(): void
+    {
+        $documents = new DocumentTable($this->audit(), 'absent_table', []);
+        $row       = $this->row('event', action: 'a-secret-column-value', record: ['token' => 'a-secret-document-value']);
+
+        foreach (['a-secret-column-value', 'a-secret-document-value'] as $marker) {
+            $this->assertFailedWriteKeepsTheRecordToItself(static fn () => $documents->upsert([$row]), 'absent_table', $marker);
+        }
+    }
+
     /** A value inside $levels arrays. */
     private static function nested(int $levels): mixed
     {

@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace Tsitsishvili\ElasticAudit\Tests\Unit\Database\Concerns;
 
+use Closure;
 use Illuminate\Support\Facades\Artisan;
+use Tsitsishvili\ElasticAudit\Database\Support\WriteFailed;
 use Tsitsishvili\ElasticAudit\Tests\TestCase;
 
 /**
@@ -81,6 +83,35 @@ trait UsesAuditDatabase
         $this->dropAuditTables();
 
         $this->runAuditMigrations(glob($this->auditMigrationsPath().'/*_create_audit_*_logs_table.php') ?: []);
+    }
+
+    /**
+     * A write that fails is logged and kept in failed_jobs, so its error names the table and the database's error
+     * code and carries nothing of what was being written. The marker must be longer than the 15 characters a stack
+     * trace shows of a string argument, or the test's own call of this method puts it there.
+     *
+     * @param  Closure(): void  $write  writes $marker, into a table that does not exist
+     */
+    protected function assertFailedWriteKeepsTheRecordToItself(Closure $write, string $table, string $marker): void
+    {
+        try {
+            $write();
+        } catch (WriteFailed $e) {
+            $this->assertMatchesRegularExpression(
+                '/^Could not write to \['.preg_quote($table, '/').'\] \(QueryException, SQLSTATE [0-9A-Z]{5}(, driver code \d+)?\)\.$/',
+                $e->getMessage(),
+            );
+            $this->assertNull($e->getPrevious());
+
+            foreach ([$e->getMessage(), (string) $e] as $text) {
+                $this->assertStringNotContainsString($marker, $text);
+                $this->assertStringNotContainsStringIgnoringCase('insert', $text);
+            }
+
+            return;
+        }
+
+        $this->fail('The write did not fail.');
     }
 
     /**

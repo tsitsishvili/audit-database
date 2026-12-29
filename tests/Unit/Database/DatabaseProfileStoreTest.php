@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tsitsishvili\ElasticAudit\Tests\Unit\Database;
 
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Tsitsishvili\ElasticAudit\Contracts\Storage\ProfileStore;
 use Tsitsishvili\ElasticAudit\Database\DatabaseProfileStore;
 use Tsitsishvili\ElasticAudit\Database\DatabaseServiceProvider;
@@ -74,6 +75,15 @@ final class DatabaseProfileStoreTest extends ProfileStoreContractTest
 
         $this->assertSame(1, DB::connection($this->auditConnection)->table('custom_profiles')->where('profile_id', $data->profileId)->count());
         $this->assertSame($data->profileId, $this->store()->find($data->profileId)['_id'] ?? null);
+    }
+
+    public function test_a_failed_write_does_not_carry_the_profile_in_its_error(): void
+    {
+        $data  = LogDataFactory::profile(['transactionName' => 'a-secret-the-error-must-not-hold']);
+        $store = $this->store();
+        Schema::connection($this->auditConnection)->drop('audit_profiles');
+
+        $this->assertFailedWriteKeepsTheRecordToItself(static fn () => $store->write($data), 'audit_profiles', 'a-secret-the-error-must-not-hold');
     }
 
     protected static function driverProviders(): array

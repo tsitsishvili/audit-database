@@ -132,10 +132,16 @@ The driver reads the same names, so changing them after the migrations have run 
 
 **Performance data in Elasticsearch, activity logs in the database?** If the Elasticsearch driver is installed for your
 performance data and `ACTIVITY_LOGS_DRIVER` is `database`, that data moves to the database when you update to this
-version, unless `ELASTIC_AUDIT_METRICS_DRIVER` is set or you have a `config/elastic_audit_metrics.php` published before
-audit-core 1.5 (which has `elasticsearch` as its default). To keep it in Elasticsearch, set
-`ELASTIC_AUDIT_METRICS_DRIVER=elasticsearch` before updating. An application with only its HTTP logs in the database
-does not move.
+version, unless `ELASTIC_AUDIT_METRICS_DRIVER` is set or your published `config/elastic_audit_metrics.php` has
+`elasticsearch` as the default of its `driver` key. To check, open the file and look for this line:
+
+```php
+'driver' => env('ELASTIC_AUDIT_METRICS_DRIVER', 'elasticsearch'),
+```
+
+A copy without a `driver` key (`elastic-audit` 6 and earlier published it that way), or with no default on that line,
+does not keep the data in Elasticsearch. To keep it there, set `ELASTIC_AUDIT_METRICS_DRIVER=elasticsearch` before
+updating. An application with only its HTTP logs in the database does not move.
 
 1. Re-run the installer. It publishes the two new migrations and keeps one copy of each migration you already have:
 

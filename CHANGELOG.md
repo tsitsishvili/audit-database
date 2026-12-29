@@ -22,10 +22,13 @@ Two new tables, so re-run the installer and migrate: see [Upgrading to 1.4](READ
 
 - 1.4 requires `tsitsishvili/audit-core` ^1.5.
 - With the Elasticsearch driver installed for performance data and `ACTIVITY_LOGS_DRIVER=database`, performance data
-  moves to the database on updating, unless `ELASTIC_AUDIT_METRICS_DRIVER` is set or a
-  `config/elastic_audit_metrics.php` published before audit-core 1.5 names `elasticsearch`. To keep it in
-  Elasticsearch, set `ELASTIC_AUDIT_METRICS_DRIVER=elasticsearch` before updating. An application with only its HTTP
-  logs in the database does not move.
+  moves to the database on updating, unless `ELASTIC_AUDIT_METRICS_DRIVER` is set or the published
+  `config/elastic_audit_metrics.php` has `elasticsearch` as the default of its `driver` key (a copy without that key,
+  or without a default, does not count). To keep it in Elasticsearch, set
+  `ELASTIC_AUDIT_METRICS_DRIVER=elasticsearch` before updating. An application with only its HTTP logs in the database
+  does not move.
+- A failed write to an audit table no longer puts the record in the exception message, the log or `failed_jobs`. The
+  error names the table and the database's error code.
 
 ## [1.3.0] - 2026-12-24
 
