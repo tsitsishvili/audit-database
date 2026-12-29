@@ -23,7 +23,7 @@ return new class extends Migration
             $table->dateTime('occurred_at', precision: 3);
             $table->string('kind', 16);
             $table->string('type', 64);
-            $table->string('name', 255);
+            $name = $table->string('name', 255);
             $table->string('outcome', 16)->nullable();
             $table->string('service_name', 128)->nullable();
             $table->string('trace_id', 64)->nullable();
@@ -35,6 +35,12 @@ return new class extends Migration
             $table->dateTime('expires_at', precision: 3)->nullable();
             // Text, not JSON: MySQL's JSON type re-sorts object keys, and a record must read back exactly as written.
             $table->longText('document');
+
+            // Names are grouped and compared exactly, but the usual collations of these two take names that differ only
+            // by case or accents for one. PostgreSQL and SQLite compare exactly already and have no such collation.
+            if (in_array(Schema::getConnection()->getDriverName(), ['mysql', 'mariadb'], true)) {
+                $name->charset('utf8mb4')->collation('utf8mb4_bin');
+            }
 
             // Every list and figure reads one kind, transactions or spans, in a time window.
             $table->index(['kind', 'occurred_at']);

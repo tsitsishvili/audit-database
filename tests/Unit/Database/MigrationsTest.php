@@ -313,6 +313,36 @@ class MigrationsTest extends TestCase
         $this->assertSame('audit_activity_logs', config('audit_database.tables.activity_logs'));
     }
 
+    #[DataProvider('metricNameColumns')]
+    public function test_metric_names_get_a_binary_collation_only_where_the_usual_one_merges_them(string $driver, string $column): void
+    {
+        // Pretending collects the statements without connecting, so no server is needed.
+        config()->set('database.connections.rendered', ['driver' => $driver, 'database' => 'audit', 'prefix' => '']);
+        config()->set('audit_database.connection', 'rendered');
+        $this->app['db']->setDefaultConnection('rendered');
+
+        $migration  = require $this->auditMigrationsPath().'/2026_12_28_000000_create_audit_metrics_table.php';
+        $statements = array_column($this->app['db']->connection('rendered')->pretend(static fn () => $migration->up()), 'query');
+
+        $this->assertStringContainsString(", {$column}, ", $statements[0]);
+        // No other column gets one.
+        $this->assertSame(substr_count($column, 'collate'), substr_count($statements[0], 'collate'));
+    }
+
+    /**
+     * @return iterable<string, array{string, string}>
+     */
+    public static function metricNameColumns(): iterable
+    {
+        yield 'mysql' => ['mysql', "`name` varchar(255) character set utf8mb4 collate 'utf8mb4_bin' not null"];
+
+        yield 'mariadb' => ['mariadb', "`name` varchar(255) character set utf8mb4 collate 'utf8mb4_bin' not null"];
+
+        yield 'pgsql' => ['pgsql', '"name" varchar(255) not null'];
+
+        yield 'sqlite' => ['sqlite', '"name" varchar not null'];
+    }
+
     private function sourceColumnsMigration(): Migration
     {
         return require $this->auditMigrationsPath().'/2026_12_24_000000_add_source_columns_to_audit_log_tables.php';

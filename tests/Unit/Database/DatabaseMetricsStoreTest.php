@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tsitsishvili\ElasticAudit\Tests\Unit\Database;
 
+use Carbon\CarbonImmutable;
 use Illuminate\Database\Connection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -14,6 +15,7 @@ use Tsitsishvili\ElasticAudit\Contracts\Storage\MetricsStore;
 use Tsitsishvili\ElasticAudit\Database\DatabaseMetricsStore;
 use Tsitsishvili\ElasticAudit\Database\DatabaseServiceProvider;
 use Tsitsishvili\ElasticAudit\DataTransferObjects\MetricData;
+use Tsitsishvili\ElasticAudit\Storage\FunctionComparison;
 use Tsitsishvili\ElasticAudit\Storage\MetricsOverviewBucket;
 use Tsitsishvili\ElasticAudit\Testing\Contracts\MetricsStoreContractTest;
 use Tsitsishvili\ElasticAudit\Testing\LogDataFactory;
@@ -407,6 +409,179 @@ final class DatabaseMetricsStoreTest extends MetricsStoreContractTest
                 $this->audit()->flushQueryLog();
             }
         }
+    }
+
+    public function test_names_that_differ_only_by_case_stay_apart(): void
+    {
+        $upper = LogDataFactory::metric(['name' => 'Import', 'durationMs' => 30.0]);
+        $lower = LogDataFactory::metric(['name' => 'import', 'durationMs' => 10.0]);
+
+        $this->store()->writeMany([
+            $upper,
+            $lower,
+            $this->measured('Import', 30.0),
+            $this->measured('Import', 30.0),
+            $this->measured('import', 10.0),
+        ]);
+
+        $this->assertSame(
+            [['key' => 'Import', 'avg_ms' => 30.0], ['key' => 'import', 'avg_ms' => 10.0]],
+            $this->store()->overview([])->slowest,
+        );
+        $this->assertSame(['Import' => 2, 'import' => 1], array_column($this->store()->functions([]), 'count', 'key'));
+
+        $rows = array_column($this->store()->functionStatistics([], sort: MetricsStore::SORT_TOTAL), null, 'key');
+
+        $this->assertSame(['Import' => 2, 'import' => 1], array_column($rows, 'count', 'key'));
+        $this->assertSame(['Import' => 30.0, 'import' => 10.0], array_column($rows, 'p95_ms', 'key'));
+        $this->assertSame([2], array_column($rows['Import']['trend'], 'count'));
+        $this->assertSame([1], array_column($rows['import']['trend'], 'count'));
+
+        // The name filter still ignores case.
+        foreach (['IMPORT', 'import'] as $name) {
+            $this->assertEqualsCanonicalizing(
+                [$upper->eventId, $lower->eventId],
+                array_column($this->store()->transactions(['name' => $name], 1, 10)['hits'], 'event_id'),
+            );
+        }
+    }
+
+    #[DataProvider('rankings')]
+    public function test_only_the_requested_windows_top_functions_have_a_trend_query(string $sort): void
+    {
+        // Each window's top function is outside the other's cut, so both are looked up by name in the other window.
+        $this->store()->writeMany([
+            $this->measured('now', 100.0, ['timestamp' => '2026-12-16T10:30:00.000Z']),
+            $this->measured('before', 10.0, ['timestamp' => '2026-12-16T10:30:00.000Z']),
+            $this->measured('now', 10.0, ['timestamp' => '2026-12-16T09:30:00.000Z']),
+            $this->measured('before', 100.0, ['timestamp' => '2026-12-16T09:30:00.000Z']),
+        ]);
+
+        $this->audit()->enableQueryLog();
+
+        try {
+            $rows = $this->store()->functionStatistics([
+                'from'     => '2026-12-16T10:00:00+00:00',
+                'to'       => '2026-12-16T11:00:00+00:00',
+                'timezone' => 'UTC',
+                'interval' => '1h',
+            ], size: 1, sort: $sort);
+
+            $queries = array_column($this->audit()->getQueryLog(), 'query');
+        } finally {
+            $this->audit()->disableQueryLog();
+            $this->audit()->flushQueryLog();
+        }
+
+        $this->assertSame(['now'], array_column($rows, 'key'));
+        $this->assertSame(1, $rows[0]['baseline_count']);
+        $this->assertSame([1, 0], array_column($rows[0]['trend'], 'count'));
+
+        // Figures and percentiles for both windows and both lookups, and one trend.
+        $this->assertCount(9, $queries);
+        $this->assertCount(1, array_filter($queries, static fn (string $query): bool => str_contains($query, 'slot_start')));
+    }
+
+    /**
+     * @return array<string, array{string}>
+     */
+    public static function rankings(): array
+    {
+        return ['by the figures' => [MetricsStore::SORT_TOTAL], 'by the percentiles' => [MetricsStore::SORT_P95]];
+    }
+
+    public function test_trends_are_left_out_past_the_point_limit(): void
+    {
+        $first = CarbonImmutable::parse('2024-01-01T00:00:00Z');
+
+        // 50 functions, each called on the window's first day.
+        $this->store()->writeMany(array_map(
+            fn (int $i): MetricData => $this->measured("function-{$i}", 10.0, ['timestamp' => '2024-01-01T10:00:00.000Z']),
+            range(1, 50),
+        ));
+
+        $window = static fn (int $days): array => [
+            'from'     => $first->format(DATE_ATOM),
+            'to'       => $first->addDays($days - 1)->format(DATE_ATOM),
+            'timezone' => 'UTC',
+            'interval' => '1d',
+        ];
+
+        // 50 functions over 1,000 days are exactly the 50,000 points allowed.
+        $this->assertSame(FunctionComparison::MAX_TREND_POINTS, 50 * 1000);
+
+        $rows = $this->store()->functionStatistics($window(1000));
+
+        $this->assertCount(50, $rows);
+
+        foreach ($rows as $row) {
+            $this->assertCount(1000, $row['trend']);
+        }
+
+        $rows = $this->store()->functionStatistics($window(1001));
+
+        $this->assertCount(50, $rows);
+
+        foreach ($rows as $row) {
+            $this->assertSame([1, 10.0, 10.0, 0], [$row['count'], $row['total_ms'], $row['p95_ms'], count($row['trend'])]);
+        }
+    }
+
+    public function test_an_open_windows_trends_are_left_out_past_the_point_limit(): void
+    {
+        // Two functions over 25,000 days are exactly the 50,000 points allowed; only the rows tell how long it is.
+        $first = CarbonImmutable::parse('1970-01-02T10:00:00Z');
+        $at    = static fn (int $day): array => ['timestamp' => $first->addDays($day - 1)->format('Y-m-d\TH:i:s.v\Z')];
+
+        $this->store()->writeMany([$this->measured('first', 10.0, $at(1)), $this->measured('second', 20.0, $at(25_000))]);
+
+        $this->assertSame([25_000, 25_000], array_map(count(...), array_column($this->store()->functionStatistics([]), 'trend')));
+
+        $this->store()->writeMany([$this->measured('second', 20.0, $at(25_001))]);
+
+        $rows = $this->store()->functionStatistics([], sort: MetricsStore::SORT_TOTAL);
+
+        $this->assertSame(['second' => 40.0, 'first' => 10.0], array_column($rows, 'total_ms', 'key'));
+        $this->assertSame([0, 0], array_map(count(...), array_column($rows, 'trend')));
+    }
+
+    public function test_a_long_daily_window_of_many_functions_stays_small_in_memory(): void
+    {
+        // Every trend of this window would hold 9,862 days: 493,100 points in all, well over 100 MB.
+        $this->store()->writeMany(array_map(fn (int $i): MetricData => $this->measured("function-{$i}", 10.0), range(1, 50)));
+
+        gc_collect_cycles();
+        memory_reset_peak_usage();
+        $before = memory_get_usage();
+
+        $rows = $this->store()->functionStatistics([
+            'from'     => '2000-01-01',
+            'to'       => '2026-12-31',
+            'timezone' => 'UTC',
+            'interval' => '1d',
+        ]);
+
+        $growth = memory_get_peak_usage() - $before;
+
+        $this->assertCount(50, $rows);
+        $this->assertSame(0, array_sum(array_map(count(...), array_column($rows, 'trend'))));
+        $this->assertLessThan(16 * 1024 * 1024, $growth, sprintf('The statistics grew memory by %.1f MB.', $growth / 1024 / 1024));
+    }
+
+    public function test_a_window_is_not_refused_for_the_time_zone_of_the_window_before_it(): void
+    {
+        // The window before this one starts in 1913, when Tbilisi still kept local mean time, which no slot fits.
+        $this->store()->writeMany([$this->measured('import', 10.0)]);
+
+        $rows = $this->store()->functionStatistics([
+            'from'     => '1970-01-01',
+            'to'       => '2026-12-31',
+            'timezone' => 'Asia/Tbilisi',
+            'interval' => '1d',
+        ]);
+
+        $this->assertSame(['import'], array_column($rows, 'key'));
+        $this->assertSame(1, array_sum(array_column($rows[0]['trend'], 'count')));
     }
 
     public function test_functions_leave_out_other_spans_and_honour_the_filters(): void

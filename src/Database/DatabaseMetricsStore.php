@@ -164,7 +164,21 @@ final class DatabaseMetricsStore implements MetricsStore
         int $minimumCalls = 3,
         string $sort = self::SORT_SELF,
     ): array {
-        return FunctionComparison::rows($this->aggregate(...), $filters, $size, $minimumCalls, $sort);
+        // FunctionComparison::rows() reads `trend` from one call only, the one for the requested window's top functions,
+        // so the window before it and the lookups by name are aggregated without trends.
+        return FunctionComparison::rows(
+            fn (array $window, int $size, string $sort, ?array $include): array => $this->aggregate(
+                $window,
+                $size,
+                $sort,
+                $include,
+                withTrends: $include === null && $window === $filters,
+            ),
+            $filters,
+            $size,
+            $minimumCalls,
+            $sort,
+        );
     }
 
     public function transactions(
@@ -368,21 +382,24 @@ final class DatabaseMetricsStore implements MetricsStore
 
     /**
      * One window's figures per function for FunctionComparison: the top $size by $sort, or exactly the functions in
-     * $include. Three queries, however many functions there are.
+     * $include. Two queries, or three with trends, however many functions there are. Without trends each `trend` is
+     * empty.
      *
      * @param  array<string, string>  $filters
      * @param  list<array-key>|null  $include  names read from array keys, where PHP turns a numeric one into an integer
      * @return array<string, FunctionFigures>
      */
-    private function aggregate(array $filters, int $size, string $sort, ?array $include): array
+    private function aggregate(array $filters, int $size, string $sort, ?array $include, bool $withTrends): array
     {
         if ($include === []) {
             return [];
         }
 
         // Built first, so a window that can't be charted is refused before any row is read.
-        $window = OverviewBuckets::fromFilters(['interval' => FunctionComparison::trendInterval($filters, $size)] + $filters);
-        $names  = $include === null ? null : array_map(strval(...), $include);
+        $window = $withTrends
+            ? OverviewBuckets::fromFilters(['interval' => FunctionComparison::trendInterval($filters, $size)] + $filters)
+            : null;
+        $names = $include === null ? null : array_map(strval(...), $include);
 
         if ($names === null && $sort === self::SORT_P95) {
             // Only the percentiles can rank by p95, so they pick the names and the figures follow.
@@ -395,14 +412,14 @@ final class DatabaseMetricsStore implements MetricsStore
             $percentiles = $names === [] ? [] : $this->percentiles($filters, $names, null);
         }
 
-        $trends    = $names === [] ? [] : $this->trends($filters, $names, $window);
+        $trends    = $names === [] || $window === null ? [] : $this->trends($filters, $names, $window);
         $functions = [];
 
         // In rank order, which FunctionComparison keeps among equals.
         foreach ($names as $name) {
             // Rows pruned between the queries can leave a function in one result and not in another.
             if (isset($figures[$name], $percentiles[$name])) {
-                $functions[$name] = $figures[$name] + $percentiles[$name] + ['trend' => $trends[$name]];
+                $functions[$name] = $figures[$name] + $percentiles[$name] + ['trend' => $trends[$name] ?? []];
             }
         }
 
@@ -465,7 +482,7 @@ final class DatabaseMetricsStore implements MetricsStore
             ->selectRaw('row_number() over (partition by name order by duration_ms) as rn')
             ->selectRaw('count(*) over (partition by name) as n');
 
-        $query = $this->documents->query()->newQuery()
+        $query = $ranked->newQuery()
             ->fromSub($ranked, 'ranked')
             ->select('name')
             ->selectRaw('min(case when rn * 100 >= 75 * n then duration_ms end) as p75')
@@ -491,16 +508,26 @@ final class DatabaseMetricsStore implements MetricsStore
      * The calls of each named function per bucket of the window. The functions share one window, so without both a
      * `from` and a `to` every trend runs from the first bucket any of them was called in to the last.
      *
+     * Empty when the trends would hold more than FunctionComparison::MAX_TREND_POINTS points in all: a long window would
+     * otherwise exhaust PHP's memory, which no caller can catch.
+     *
      * @param  array<string, mixed>  $filters
      * @param  list<string>  $names
      * @return array<string, list<array{at: string, p75_ms: null, count: int}>>
      */
     private function trends(array $filters, array $names, OverviewBuckets $window): array
     {
+        $tooLong = static fn (): bool => count($names) * $window->count() > FunctionComparison::MAX_TREND_POINTS;
+
+        if ($tooLong()) {
+            return [];
+        }
+
         $slot  = OverviewBuckets::slotExpression($this->connection, 'occurred_at');
         $calls = $totals = $trends = [];
 
-        // Streamed like the overview's slots: there is a row for every function in every slot it was called in.
+        // A row for every function in every slot it was called in, read one at a time so that PHP builds no object for
+        // each at once. The MySQL and PostgreSQL drivers still buffer the whole result first.
         $rows = $this->filteredFunctions($filters, $names)
             ->selectRaw("name, {$slot} as slot_start, count(*) as hits")
             ->groupBy('name')
@@ -510,6 +537,11 @@ final class DatabaseMetricsStore implements MetricsStore
         foreach ($rows as $row) {
             $name  = (string) $row->name;
             $start = $window->bucketOf((int) $row->slot_start);
+
+            // Without both a `from` and a `to` only the rows tell how long the window is, and each new bucket may widen it.
+            if (! isset($totals[$start]) && $tooLong()) {
+                return [];
+            }
 
             $calls[$name][$start] = ($calls[$name][$start] ?? 0) + (int) $row->hits;
             $totals[$start]       = 0;
