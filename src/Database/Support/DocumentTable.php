@@ -7,6 +7,8 @@ namespace Tsitsishvili\ElasticAudit\Database\Support;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\Connection;
 use Illuminate\Database\ConnectionInterface;
+use Illuminate\Database\DetectsConcurrencyErrors;
+use Illuminate\Database\DetectsLostConnections;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Database\QueryException;
 use JsonException;
@@ -22,6 +24,9 @@ use JsonException;
  */
 final class DocumentTable
 {
+    use DetectsConcurrencyErrors;
+    use DetectsLostConnections;
+
     /**
      * The most levels of arrays a record may nest and still be stored whole. The core decodes an HTTP body up to 511
      * levels deep and a record holds it two levels down, which json_encode() refuses unless it is given a depth. This
@@ -114,7 +119,18 @@ final class DocumentTable
             try {
                 $this->query()->upsert($chunk, [$this->key], array_values(array_diff(array_keys($chunk[0]), [$this->key])));
             } catch (QueryException $e) {
-                throw WriteFailed::for($this->table, $e);
+                // The driver's own error, as the framework's connection asks about it: the QueryException's message
+                // quotes the rows, and a record that mentions a deadlock is not one.
+                $cause = $e->getPrevious() ?? $e;
+
+                throw WriteFailed::for(
+                    $this->table,
+                    $e::class,
+                    $e->errorInfo[0] ?? null,
+                    $e->errorInfo[1] ?? null,
+                    $this->causedByLostConnection($cause),
+                    $this->causedByConcurrencyError($cause),
+                );
             }
         }
     }

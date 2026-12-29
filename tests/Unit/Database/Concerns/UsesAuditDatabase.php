@@ -90,15 +90,16 @@ trait UsesAuditDatabase
      * code and carries nothing of what was being written. The marker must be longer than the 15 characters a stack
      * trace shows of a string argument, or the test's own call of this method puts it there.
      *
-     * @param  Closure(): void  $write  writes $marker, into a table that does not exist
+     * @param  Closure(): void  $write  writes $marker, which the database refuses
+     * @param  string  $phrase  what the message ends with for the framework's detectors, after a space
      */
-    protected function assertFailedWriteKeepsTheRecordToItself(Closure $write, string $table, string $marker): void
+    protected function assertFailedWriteKeepsTheRecordToItself(Closure $write, string $table, string $marker, string $phrase = ''): WriteFailed
     {
         try {
             $write();
         } catch (WriteFailed $e) {
             $this->assertMatchesRegularExpression(
-                '/^Could not write to \['.preg_quote($table, '/').'\] \(QueryException, SQLSTATE [0-9A-Z]{5}(, driver code \d+)?\)\.$/',
+                '/^Could not write to \['.preg_quote($table, '/').'\] \(QueryException, SQLSTATE [0-9A-Z]{5}(, driver code \d+)?\)\. Run php artisan elastic-audit:health\.'.preg_quote($phrase, '/').'$/',
                 $e->getMessage(),
             );
             $this->assertNull($e->getPrevious());
@@ -108,7 +109,7 @@ trait UsesAuditDatabase
                 $this->assertStringNotContainsStringIgnoringCase('insert', $text);
             }
 
-            return;
+            return $e;
         }
 
         $this->fail('The write did not fail.');

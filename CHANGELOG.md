@@ -27,8 +27,12 @@ Two new tables, so re-run the installer and migrate: see [Upgrading to 1.4](READ
   or without a default, does not count). To keep it in Elasticsearch, set
   `ELASTIC_AUDIT_METRICS_DRIVER=elasticsearch` before updating. An application with only its HTTP logs in the database
   does not move.
-- A failed write to an audit table no longer puts the record in the exception message, the log or `failed_jobs`. The
-  error names the table and the database's error code.
+- A failed write to an audit table no longer puts the record in the exception message, the log or `failed_jobs`. A write
+  of any of the four stores (HTTP logs, activity logs, metrics, profiles) now throws
+  `Tsitsishvili\ElasticAudit\Database\Support\WriteFailed`, which names the table and the database's error codes and
+  points to `php artisan elastic-audit:health`, instead of `Illuminate\Database\QueryException`. Listeners that inspect
+  `AuditOperationFailed::$exceptionClass` see the new class. The framework still recognises a lost connection and a
+  deadlock, so queue workers stop and transactions retry as before.
 
 ## [1.3.0] - 2026-12-24
 
