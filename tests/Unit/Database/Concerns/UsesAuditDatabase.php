@@ -109,8 +109,10 @@ trait UsesAuditDatabase
         $tables = array_unique([
             'audit_http_logs',
             'audit_activity_logs',
+            'audit_metrics',
             (string) config('audit_database.tables.http_logs'),
             (string) config('audit_database.tables.activity_logs'),
+            (string) config('audit_database.tables.metrics'),
         ]);
 
         foreach (array_filter($tables) as $table) {

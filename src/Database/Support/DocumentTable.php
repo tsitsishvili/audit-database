@@ -11,8 +11,8 @@ use Illuminate\Database\Query\Builder;
 use JsonException;
 
 /**
- * The operations both database stores run on their table and that don't depend on the kind of record: upserts by
- * `event_id`, paged and sorted reads, lookup by event id, distinct values, counts per value and pruning.
+ * The operations the database stores run on their table and that don't depend on the kind of record: upserts by
+ * `event_id`, paged, sorted and oldest-first reads, lookup by event id, distinct values, counts per value and pruning.
  *
  * The table has an auto-increment `id`, a unique `event_id`, `occurred_at` and `expires_at` in UTC to the millisecond,
  * a column for each field a filter or sort reads, and the whole record as JSON text in `document`, which is what reads
@@ -146,17 +146,24 @@ final class DocumentTable
             ->pluck('id')
             ->all();
 
-        $rows = $ids === [] ? [] : $this->query()->whereIn('id', $ids)->get(['id', 'event_id', 'document'])->keyBy('id')->all();
-        $hits = [];
+        return ['hits' => $this->hits($ids), 'total' => $total];
+    }
 
-        // In the sorted order. A row pruned since its id was read is left out.
-        foreach ($ids as $id) {
-            if (isset($rows[$id])) {
-                $hits[] = $this->hit($rows[$id]);
-            }
-        }
+    /**
+     * The first records a filtered query selects, oldest first, ties in the order they were first written, and how
+     * many it selects in all.
+     *
+     * @return array{hits: list<array<string, mixed>>, total: int}
+     */
+    public function oldest(Builder $filtered, int $limit): array
+    {
+        $query = clone $filtered;
+        $total = (clone $query)->count();
 
-        return ['hits' => $hits, 'total' => $total];
+        // Ids first, documents after, for the reason page() gives.
+        $ids = $query->orderBy('occurred_at')->orderBy('id')->limit($limit)->pluck('id')->all();
+
+        return ['hits' => $this->hits($ids), 'total' => $total];
     }
 
     /**
@@ -172,13 +179,14 @@ final class DocumentTable
     /**
      * Distinct values of a column for the filter dropdowns, in order, without nulls, at most $limit of them.
      *
+     * @param  array<string, string>  $where  column => value the rows must hold
      * @return list<string>
      */
-    public function distinct(string $column, int $limit): array
+    public function distinct(string $column, int $limit, array $where = []): array
     {
         $values = $this->connection instanceof Connection && $this->connection->getDriverName() === 'pgsql'
-            ? $this->skipScan($column, $limit)
-            : $this->query()->whereNotNull($column)->distinct()->orderBy($column)->limit($limit)->pluck($column)->all();
+            ? $this->skipScan($column, $limit, $where)
+            : $this->query()->where($where)->whereNotNull($column)->distinct()->orderBy($column)->limit($limit)->pluck($column)->all();
 
         return array_values(array_map(static fn (mixed $value): string => (string) $value, $values));
     }
@@ -233,24 +241,52 @@ final class DocumentTable
     /**
      * The same values as the plain DISTINCT query, read with a recursive skip scan of the column's index: each step
      * jumps to the next larger value. PostgreSQL before 18 has no skip scan of its own, so its DISTINCT reads every
-     * index entry; this reads one per distinct value, and the outer LIMIT stops the recursion early.
+     * index entry; this reads one per distinct value, and the outer LIMIT stops the recursion early. The equalities
+     * narrow every step, so an index that starts with their columns, followed by $column, serves it.
      *
+     * @param  array<string, string>  $where
      * @return list<mixed>
      */
-    private function skipScan(string $column, int $limit): array
+    private function skipScan(string $column, int $limit, array $where): array
     {
         $grammar = $this->query()->getGrammar();
         $value   = $grammar->wrap($column);
         $table   = $grammar->wrapTable($this->table);
+        $equals  = implode('', array_map(
+            static fn (string $name): string => ' and '.$grammar->wrap($name).' = ?',
+            array_keys($where),
+        ));
+        $values = array_values($where);
 
         $sql = 'with recursive skip_scan(value) as ('
-            ."(select {$value} from {$table} where {$value} is not null order by {$value} limit 1)"
+            ."(select {$value} from {$table} where {$value} is not null{$equals} order by {$value} limit 1)"
             .' union all'
-            ." select (select {$value} from {$table} where {$value} > skip_scan.value order by {$value} limit 1)"
+            ." select (select {$value} from {$table} where {$value} > skip_scan.value{$equals} order by {$value} limit 1)"
             .' from skip_scan where skip_scan.value is not null'
             .') select value from skip_scan where value is not null limit ?';
 
-        return array_column($this->connection->select($sql, [$limit]), 'value');
+        // The equalities are bound once for the first value and once for each step after it.
+        return array_column($this->connection->select($sql, [...$values, ...$values, $limit]), 'value');
+    }
+
+    /**
+     * The hits for a list of ids, in the list's order. A row pruned since its id was read is left out.
+     *
+     * @param  array<int, mixed>  $ids
+     * @return list<array<string, mixed>>
+     */
+    private function hits(array $ids): array
+    {
+        $rows = $ids === [] ? [] : $this->query()->whereIn('id', $ids)->get(['id', 'event_id', 'document'])->keyBy('id')->all();
+        $hits = [];
+
+        foreach ($ids as $id) {
+            if (isset($rows[$id])) {
+                $hits[] = $this->hit($rows[$id]);
+            }
+        }
+
+        return $hits;
     }
 
     /**

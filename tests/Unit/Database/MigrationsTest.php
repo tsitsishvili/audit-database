@@ -318,13 +318,19 @@ class MigrationsTest extends TestCase
         return require $this->auditMigrationsPath().'/2026_12_24_000000_add_source_columns_to_audit_log_tables.php';
     }
 
+    /** Rolls back the migration that adds the source columns, and with it those that came after it. */
     private function rollBackSourceColumns(): void
     {
+        $steps = count(array_filter(
+            glob($this->auditMigrationsPath().'/*.php') ?: [],
+            static fn (string $file): bool => basename($file) >= '2026_12_24',
+        ));
+
         $this->artisan('migrate:rollback', [
             '--database' => 'audit',
             '--path'     => $this->auditMigrationsPath(),
             '--realpath' => true,
-            '--step'     => 1,
+            '--step'     => $steps,
         ])->assertSuccessful();
     }
 

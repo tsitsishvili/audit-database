@@ -23,5 +23,6 @@ return [
     'tables' => [
         'http_logs'     => 'audit_http_logs',
         'activity_logs' => 'audit_activity_logs',
+        'metrics'       => 'audit_metrics',
     ],
 ];

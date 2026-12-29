@@ -288,6 +288,23 @@ final class DocumentTableTest extends TestCase
         }
     }
 
+    public function test_distinct_lists_only_the_values_of_rows_matching_every_equality(): void
+    {
+        $this->documents()->upsert([
+            $this->row('1', action: 'a'),
+            $this->row('2', action: 'b'),
+            $this->row('3', action: 'c'),
+            $this->row('4', action: 'd'),
+        ]);
+        $this->audit()->table(self::TABLE)->whereIn('event_id', ['2', '3', '4'])->update(['actor_type' => 'user']);
+        $this->audit()->table(self::TABLE)->whereIn('event_id', ['1', '2', '4'])->update(['entity_type' => 'order']);
+
+        // On PostgreSQL this is the skip scan, whose every step has to keep to the equalities.
+        $this->assertSame(['b', 'd'], $this->documents()->distinct('action', 10, ['actor_type' => 'user', 'entity_type' => 'order']));
+        $this->assertSame(['b'], $this->documents()->distinct('action', 1, ['actor_type' => 'user', 'entity_type' => 'order']));
+        $this->assertSame([], $this->documents()->distinct('action', 10, ['actor_type' => 'nobody']));
+    }
+
     /** A value inside $levels arrays. */
     private static function nested(int $levels): mixed
     {
