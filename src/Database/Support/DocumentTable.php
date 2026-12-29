@@ -11,10 +11,11 @@ use Illuminate\Database\Query\Builder;
 use JsonException;
 
 /**
- * The operations the database stores run on their table and that don't depend on the kind of record: upserts by
- * `event_id`, paged, sorted and oldest-first reads, lookup by event id, distinct values, counts per value and pruning.
+ * The operations the database stores run on their table and that don't depend on the kind of record: upserts by the
+ * key column (`event_id`, or `profile_id` for profiles), paged, sorted and oldest-first reads, lookup by key, distinct
+ * values, counts per value and pruning.
  *
- * The table has an auto-increment `id`, a unique `event_id`, `occurred_at` and `expires_at` in UTC to the millisecond,
+ * The table has an auto-increment `id`, a unique key column, `occurred_at` and `expires_at` in UTC to the millisecond,
  * a column for each field a filter or sort reads, and the whole record as JSON text in `document`, which is what reads
  * return. A store builds the rows and the filtered queries; this class runs them.
  */
@@ -51,11 +52,13 @@ final class DocumentTable
 
     /**
      * @param  array<string, string>  $sortColumns  sortable record fields and the columns they sort by
+     * @param  string  $key  the unique column a record is written and found by, returned as `_id`
      */
     public function __construct(
         private readonly ConnectionInterface $connection,
         private readonly string $table,
         private readonly array $sortColumns,
+        private readonly string $key = 'event_id',
     ) {}
 
     /**
@@ -90,8 +93,8 @@ final class DocumentTable
     }
 
     /**
-     * Writes rows, replacing any with the same `event_id`, in statements of at most WRITE_CHUNK_ROWS rows and
-     * WRITE_CHUNK_BYTES of documents. Every row has the same columns, `event_id` and `document` among them.
+     * Writes rows, replacing any with the same key, in statements of at most WRITE_CHUNK_ROWS rows and
+     * WRITE_CHUNK_BYTES of documents. Every row has the same columns, the key and `document` among them.
      *
      * @param  iterable<array<string, mixed>>  $rows
      */
@@ -101,11 +104,11 @@ final class DocumentTable
 
         foreach ($rows as $row) {
             // One statement can't upsert the same key twice; the last copy wins, as a re-index would.
-            $unique[$row['event_id']] = $row;
+            $unique[$row[$this->key]] = $row;
         }
 
         foreach ($this->chunks(array_values($unique)) as $chunk) {
-            $this->query()->upsert($chunk, ['event_id'], array_values(array_diff(array_keys($chunk[0]), ['event_id'])));
+            $this->query()->upsert($chunk, [$this->key], array_values(array_diff(array_keys($chunk[0]), [$this->key])));
         }
     }
 
@@ -169,9 +172,9 @@ final class DocumentTable
     /**
      * @return array<string, mixed>|null
      */
-    public function find(string $eventId): ?array
+    public function find(string $id): ?array
     {
-        $row = $this->query()->where('event_id', $eventId)->first(['event_id', 'document']);
+        $row = $this->query()->where($this->key, $id)->first([$this->key, 'document']);
 
         return $row === null ? null : $this->hit($row);
     }
@@ -277,7 +280,7 @@ final class DocumentTable
      */
     private function hits(array $ids): array
     {
-        $rows = $ids === [] ? [] : $this->query()->whereIn('id', $ids)->get(['id', 'event_id', 'document'])->keyBy('id')->all();
+        $rows = $ids === [] ? [] : $this->query()->whereIn('id', $ids)->get(['id', $this->key, 'document'])->keyBy('id')->all();
         $hits = [];
 
         foreach ($ids as $id) {
@@ -362,6 +365,6 @@ final class DocumentTable
         /** @var array<string, mixed> $document */
         $document = json_decode((string) $row->document, true, self::DECODE_DEPTH, JSON_THROW_ON_ERROR);
 
-        return $document + ['_id' => $row->event_id];
+        return $document + ['_id' => $row->{$this->key}];
     }
 }

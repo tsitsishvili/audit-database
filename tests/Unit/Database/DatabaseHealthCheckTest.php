@@ -44,6 +44,8 @@ class DatabaseHealthCheckTest extends TestCase
         foreach ([
             'audit_http_logs'     => DatabaseHealthCheck::HTTP_LOG_COLUMNS,
             'audit_activity_logs' => DatabaseHealthCheck::ACTIVITY_LOG_COLUMNS,
+            'audit_metrics'       => DatabaseHealthCheck::METRICS_COLUMNS,
+            'audit_profiles'      => DatabaseHealthCheck::PROFILE_COLUMNS,
         ] as $table => $expected) {
             $actual = $schema->getColumnListing($table);
             sort($actual);
@@ -149,10 +151,107 @@ class DatabaseHealthCheckTest extends TestCase
 
     public function test_it_follows_the_configured_table_names(): void
     {
-        config(['audit_database.tables.http_logs' => 'custom_http']);
+        config(['audit_database.tables.http_logs' => 'custom_http', 'audit_database.tables.profiles' => 'custom_profiles']);
         $this->migrateAuditDatabase(fresh: true);
+        $this->usePerformanceMonitoring();
 
         $this->assertContains(['ok', 'HTTP logs table [custom_http] has the expected columns.'], $this->run_check());
+        $this->assertContains(['ok', 'Profiles table [custom_profiles] has the expected columns.'], $this->run_check());
+    }
+
+    public function test_it_checks_the_performance_tables(): void
+    {
+        $this->usePerformanceMonitoring();
+
+        $this->assertSame([
+            ['ok', 'Metrics table [audit_metrics] has the expected columns.'],
+            ['info', 'Metrics use the database driver: schedule elastic-audit:metrics:prune daily, because a database has no lifecycle policy.'],
+            ['ok', 'Profiles table [audit_profiles] has the expected columns.'],
+            ['info', 'Profiles use the database driver: schedule elastic-audit:profiles:prune daily, because a database has no lifecycle policy.'],
+        ], array_slice($this->run_check(), 5));
+    }
+
+    public function test_the_performance_tables_are_checked_when_no_log_uses_the_database(): void
+    {
+        $this->usePerformanceMonitoring();
+        config(['http_logs.driver' => 'elasticsearch', 'activity_logs.driver' => 'elasticsearch']);
+
+        $messages = array_column($this->run_check(), 1);
+
+        $this->assertSame('Database connection [audit] reachable.', $messages[0]);
+        $this->assertContains('Metrics table [audit_metrics] has the expected columns.', $messages);
+        $this->assertContains('Profiles table [audit_profiles] has the expected columns.', $messages);
+    }
+
+    public function test_a_missing_performance_table_names_the_table_and_the_installer(): void
+    {
+        $this->usePerformanceMonitoring();
+        Schema::connection('audit')->drop('audit_metrics');
+
+        $missing = 'Metrics table [audit_metrics] is missing. Run php artisan migrate; if audit-database was updated since the last install, run php artisan elastic-audit:install first.';
+
+        $this->assertContains(['error', $missing], $this->run_check());
+        $this->artisan('elastic-audit:health')->expectsOutputToContain($missing)->assertFailed();
+    }
+
+    public function test_it_reports_a_missing_performance_column(): void
+    {
+        $this->usePerformanceMonitoring();
+        Schema::connection('audit')->table('audit_metrics', function ($table): void {
+            $table->dropColumn('self_ms');
+        });
+
+        $this->assertContains(
+            ['error', 'Metrics table [audit_metrics] is missing columns: self_ms. Run php artisan migrate; to get a newer audit-database migration, re-run php artisan elastic-audit:install.'],
+            $this->run_check(),
+        );
+    }
+
+    public function test_it_reports_nothing_about_performance_tables_on_the_elasticsearch_driver(): void
+    {
+        $this->usePerformanceMonitoring();
+        config(['elastic_audit_metrics.driver' => 'elasticsearch']);
+
+        foreach ([false, true] as $all) {
+            $messages = array_column($this->run_check($all), 1);
+
+            $this->assertSame([], array_values(array_filter($messages, static fn (string $m): bool => preg_match('/Metrics|Profiles/', $m) === 1)));
+        }
+    }
+
+    public function test_it_checks_the_profiles_table_only_with_profiles_enabled_or_all(): void
+    {
+        $this->usePerformanceMonitoring();
+        config(['elastic_audit_metrics.profiles.enabled' => false]);
+        $profiles = 'Profiles table [audit_profiles] has the expected columns.';
+
+        $this->assertNotContains($profiles, array_column($this->run_check(), 1));
+        $this->assertContains('Metrics table [audit_metrics] has the expected columns.', array_column($this->run_check(), 1));
+        $this->assertContains($profiles, array_column($this->run_check(true), 1));
+    }
+
+    public function test_it_skips_the_performance_tables_while_performance_monitoring_is_disabled_unless_all(): void
+    {
+        config(['elastic_audit_metrics.driver' => 'database', 'elastic_audit_metrics.enabled' => false]);
+
+        $messages = array_column($this->run_check(), 1);
+
+        $this->assertNotContains('Metrics table [audit_metrics] has the expected columns.', $messages);
+        $this->assertNotContains('Profiles table [audit_profiles] has the expected columns.', $messages);
+
+        $all = array_column($this->run_check(true), 1);
+
+        $this->assertContains('Metrics table [audit_metrics] has the expected columns.', $all);
+        $this->assertContains('Profiles table [audit_profiles] has the expected columns.', $all);
+    }
+
+    private function usePerformanceMonitoring(): void
+    {
+        config([
+            'elastic_audit_metrics.enabled'          => true,
+            'elastic_audit_metrics.driver'           => 'database',
+            'elastic_audit_metrics.profiles.enabled' => true,
+        ]);
     }
 
     /**

@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+Two new tables, so re-run the installer and migrate: see [Upgrading to 1.4](README.md#upgrading-to-14).
+
+### Added
+
+- Performance data can be stored in the database: transactions and spans in `audit_metrics`, PHP profiles in
+  `audit_profiles`, on the audit connection, with the table names in `audit_database.tables.metrics` and
+  `audit_database.tables.profiles`. Two new migrations create them, and `php artisan elastic-audit:install` publishes
+  them without copying the migrations an application already has. Schedule `elastic-audit:metrics:prune` and
+  `elastic-audit:profiles:prune`.
+- `php artisan elastic-audit:health` checks both tables and their columns when performance data goes to the database.
+
+### Changed
+
+- 1.4 requires `tsitsishvili/audit-core` ^1.5.
+- With the Elasticsearch driver installed for performance data and `ACTIVITY_LOGS_DRIVER=database`, performance data
+  moves to the database on updating, unless `ELASTIC_AUDIT_METRICS_DRIVER` is set or a
+  `config/elastic_audit_metrics.php` published before audit-core 1.5 names `elasticsearch`. To keep it in
+  Elasticsearch, set `ELASTIC_AUDIT_METRICS_DRIVER=elasticsearch` before updating. An application with only its HTTP
+  logs in the database does not move.
+
 ## [1.3.0] - 2026-12-24
 
 Both tables get new columns, so migrate before you deploy, and move the workers of every Elastic Audit queue before the

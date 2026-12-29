@@ -32,13 +32,27 @@ final class DatabaseHealthCheck implements HealthCheck
         'source_app', 'source_runtime', 'source_name', 'success', 'retention_days', 'expires_at', 'document',
     ];
 
+    /** The columns the migrations give audit_metrics. A test keeps this list equal to the migrations. */
+    public const METRICS_COLUMNS = [
+        'id', 'event_id', 'occurred_at', 'kind', 'type', 'name', 'outcome', 'service_name', 'trace_id', 'duration_ms',
+        'span_count', 'profile_id', 'self_ms', 'retention_days', 'expires_at', 'document',
+    ];
+
+    /** The columns the migrations give audit_profiles. A test keeps this list equal to the migrations. */
+    public const PROFILE_COLUMNS = ['id', 'profile_id', 'occurred_at', 'retention_days', 'expires_at', 'document'];
+
     public function __construct(private readonly AuditStores $stores) {}
 
     public function run(HealthReport $report, bool $all): void
     {
+        $performance = (bool) config('elastic_audit_metrics.enabled', false);
+        $profiles    = $performance && (bool) config('elastic_audit_metrics.profiles.enabled', true);
+
         $subsystems = [
             [AuditStores::HTTP, 'HTTP logs', 'http_logs', 'audit_http_logs', self::HTTP_LOG_COLUMNS, 'http-logs:prune', (bool) config('http_logs.enabled', false)],
             [AuditStores::ACTIVITY, 'Activity logs', 'activity_logs', 'audit_activity_logs', self::ACTIVITY_LOG_COLUMNS, 'activity-logs:prune', (bool) config('activity_logs.enabled', true)],
+            [AuditStores::METRICS, 'Metrics', 'metrics', 'audit_metrics', self::METRICS_COLUMNS, 'elastic-audit:metrics:prune', $performance],
+            [AuditStores::PROFILES, 'Profiles', 'profiles', 'audit_profiles', self::PROFILE_COLUMNS, 'elastic-audit:profiles:prune', $profiles],
         ];
 
         $connectionName = $this->connectionName();
@@ -49,7 +63,7 @@ final class DatabaseHealthCheck implements HealthCheck
                 continue;
             }
 
-            // One connection serves both subsystems, so it is checked and reported once.
+            // One connection serves every subsystem, so it is checked and reported once.
             if ($reachable === null) {
                 $reachable = $this->checkConnection($report, $connectionName);
             }
@@ -57,7 +71,12 @@ final class DatabaseHealthCheck implements HealthCheck
             if ($reachable) {
                 $table = (string) config("audit_database.tables.{$key}", $defaultTable);
 
-                $this->checkTable($report, $connectionName, $label, $table, $columns);
+                // An application that updated the package may not have published the newer tables' migrations yet.
+                $missingHint = in_array($subsystem, [AuditStores::METRICS, AuditStores::PROFILES], true)
+                    ? '; if audit-database was updated since the last install, run php artisan elastic-audit:install first'
+                    : '';
+
+                $this->checkTable($report, $connectionName, $label, $table, $columns, $missingHint);
             }
 
             $report->info("{$label} use the database driver: schedule {$pruneCommand} daily, because a database has no lifecycle policy.");
@@ -90,13 +109,13 @@ final class DatabaseHealthCheck implements HealthCheck
     /**
      * @param  list<string>  $expected
      */
-    private function checkTable(HealthReport $report, string $connection, string $label, string $table, array $expected): void
+    private function checkTable(HealthReport $report, string $connection, string $label, string $table, array $expected, string $missingHint): void
     {
         try {
             $schema = app('db')->connection($connection)->getSchemaBuilder();
 
             if (! $schema->hasTable($table)) {
-                $report->error("{$label} table [{$table}] is missing. Run php artisan migrate.");
+                $report->error("{$label} table [{$table}] is missing. Run php artisan migrate{$missingHint}.");
 
                 return;
             }
