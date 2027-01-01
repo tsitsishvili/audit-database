@@ -22,9 +22,10 @@ final class FunctionAggregate
     /**
      * The most rows the trend query may return, one per function and 15-minute slot with calls. The MySQL and
      * PostgreSQL drivers hold the whole result in PHP's memory, and a year of busy functions is millions of rows that
-     * fold into few enough points.
+     * fold into few enough points. Measured on MySQL 8.0 with PHP's default memory limit of 128 MB, 500,000 rows of
+     * 255-character names needed 145 MB, so the limit is half of that many rows.
      */
-    public const MAX_TREND_ROWS = 500_000;
+    public const MAX_TREND_ROWS = 250_000;
 
     /** The spans that measure application code: measured explicitly, or estimated from a profile. */
     private const FUNCTION_TYPES = [MetricData::TYPE_APP_FUNCTION, MetricData::TYPE_APP_FUNCTION_PROFILED];

@@ -114,7 +114,7 @@ Performance figures differ from the Elasticsearch driver's in these ways, on top
 - Percentiles over the whole window are exact (nearest rank).
 - There is no percentile per chart bucket, so the overview chart has no p95 line and a function's trend shows calls per
   bucket.
-- A function trend moves from hours to days on a long window. Past 50,000 trend points in all, or 500,000 rows read for
+- A function trend moves from hours to days on a long window. Past 50,000 trend points in all, or 250,000 rows read for
   them (one per function and quarter hour with calls), the functions page shows its figures without trends.
 - Function and transaction names are compared exactly on every database (the `name` column has a binary collation on
   MySQL and MariaDB), while the `name` filter ignores case, on SQLite that of ASCII letters only.
