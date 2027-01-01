@@ -80,6 +80,15 @@ class MigrationsTest extends TestCase
             'success,occurred_at',
             'trace_id',
         ], $this->indexes('audit_activity_logs'));
+
+        $this->assertSame([
+            'event_id (unique)',
+            'expires_at',
+            'kind,occurred_at,id,duration_ms,outcome,profile_id,type,name',
+            'kind,service_name',
+            'kind,type,occurred_at,id,name,duration_ms,self_ms',
+            'trace_id,occurred_at',
+        ], $this->indexes('audit_metrics'));
     }
 
     public function test_the_source_columns_are_added_to_tables_that_hold_rows_and_removed_again(): void
@@ -313,18 +322,54 @@ class MigrationsTest extends TestCase
         $this->assertSame('audit_activity_logs', config('audit_database.tables.activity_logs'));
     }
 
+    #[DataProvider('metricNameColumns')]
+    public function test_metric_names_get_a_binary_collation_only_where_the_usual_one_merges_them(string $driver, string $column): void
+    {
+        // Pretending collects the statements without connecting, so no server is needed.
+        config()->set('database.connections.rendered', ['driver' => $driver, 'database' => 'audit', 'prefix' => '']);
+        config()->set('audit_database.connection', 'rendered');
+        $this->app['db']->setDefaultConnection('rendered');
+
+        $migration  = require $this->auditMigrationsPath().'/2026_12_28_000000_create_audit_metrics_table.php';
+        $statements = array_column($this->app['db']->connection('rendered')->pretend(static fn () => $migration->up()), 'query');
+
+        $this->assertStringContainsString(", {$column}, ", $statements[0]);
+        // No other column gets one.
+        $this->assertSame(substr_count($column, 'collate'), substr_count($statements[0], 'collate'));
+    }
+
+    /**
+     * @return iterable<string, array{string, string}>
+     */
+    public static function metricNameColumns(): iterable
+    {
+        yield 'mysql' => ['mysql', "`name` varchar(255) character set utf8mb4 collate 'utf8mb4_bin' not null"];
+
+        yield 'mariadb' => ['mariadb', "`name` varchar(255) character set utf8mb4 collate 'utf8mb4_bin' not null"];
+
+        yield 'pgsql' => ['pgsql', '"name" varchar(255) not null'];
+
+        yield 'sqlite' => ['sqlite', '"name" varchar not null'];
+    }
+
     private function sourceColumnsMigration(): Migration
     {
         return require $this->auditMigrationsPath().'/2026_12_24_000000_add_source_columns_to_audit_log_tables.php';
     }
 
+    /** Rolls back the migration that adds the source columns, and with it those that came after it. */
     private function rollBackSourceColumns(): void
     {
+        $steps = count(array_filter(
+            glob($this->auditMigrationsPath().'/*.php') ?: [],
+            static fn (string $file): bool => basename($file) >= '2026_12_24',
+        ));
+
         $this->artisan('migrate:rollback', [
             '--database' => 'audit',
             '--path'     => $this->auditMigrationsPath(),
             '--realpath' => true,
-            '--step'     => 1,
+            '--step'     => $steps,
         ])->assertSuccessful();
     }
 

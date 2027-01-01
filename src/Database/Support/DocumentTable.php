@@ -7,19 +7,26 @@ namespace Tsitsishvili\ElasticAudit\Database\Support;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\Connection;
 use Illuminate\Database\ConnectionInterface;
+use Illuminate\Database\DetectsConcurrencyErrors;
+use Illuminate\Database\DetectsLostConnections;
 use Illuminate\Database\Query\Builder;
+use Illuminate\Database\QueryException;
 use JsonException;
 
 /**
- * The operations both database stores run on their table and that don't depend on the kind of record: upserts by
- * `event_id`, paged and sorted reads, lookup by event id, distinct values, counts per value and pruning.
+ * The operations the database stores run on their table and that don't depend on the kind of record: upserts by the
+ * key column (`event_id`, or `profile_id` for profiles), paged, sorted and oldest-first reads, lookup by key, distinct
+ * values, counts per value and pruning.
  *
- * The table has an auto-increment `id`, a unique `event_id`, `occurred_at` and `expires_at` in UTC to the millisecond,
+ * The table has an auto-increment `id`, a unique key column, `occurred_at` and `expires_at` in UTC to the millisecond,
  * a column for each field a filter or sort reads, and the whole record as JSON text in `document`, which is what reads
  * return. A store builds the rows and the filtered queries; this class runs them.
  */
 final class DocumentTable
 {
+    use DetectsConcurrencyErrors;
+    use DetectsLostConnections;
+
     /**
      * The most levels of arrays a record may nest and still be stored whole. The core decodes an HTTP body up to 511
      * levels deep and a record holds it two levels down, which json_encode() refuses unless it is given a depth. This
@@ -51,11 +58,13 @@ final class DocumentTable
 
     /**
      * @param  array<string, string>  $sortColumns  sortable record fields and the columns they sort by
+     * @param  string  $key  the unique column a record is written and found by, returned as `_id`
      */
     public function __construct(
         private readonly ConnectionInterface $connection,
         private readonly string $table,
         private readonly array $sortColumns,
+        private readonly string $key = 'event_id',
     ) {}
 
     /**
@@ -90,10 +99,12 @@ final class DocumentTable
     }
 
     /**
-     * Writes rows, replacing any with the same `event_id`, in statements of at most WRITE_CHUNK_ROWS rows and
-     * WRITE_CHUNK_BYTES of documents. Every row has the same columns, `event_id` and `document` among them.
+     * Writes rows, replacing any with the same key, in statements of at most WRITE_CHUNK_ROWS rows and
+     * WRITE_CHUNK_BYTES of documents. Every row has the same columns, the key and `document` among them.
      *
      * @param  iterable<array<string, mixed>>  $rows
+     *
+     * @throws WriteFailed
      */
     public function upsert(iterable $rows): void
     {
@@ -101,11 +112,26 @@ final class DocumentTable
 
         foreach ($rows as $row) {
             // One statement can't upsert the same key twice; the last copy wins, as a re-index would.
-            $unique[$row['event_id']] = $row;
+            $unique[$row[$this->key]] = $row;
         }
 
         foreach ($this->chunks(array_values($unique)) as $chunk) {
-            $this->query()->upsert($chunk, ['event_id'], array_values(array_diff(array_keys($chunk[0]), ['event_id'])));
+            try {
+                $this->query()->upsert($chunk, [$this->key], array_values(array_diff(array_keys($chunk[0]), [$this->key])));
+            } catch (QueryException $e) {
+                // The driver's own error, as the framework's connection asks about it: the QueryException's message
+                // quotes the rows, and a record that mentions a deadlock is not one.
+                $cause = $e->getPrevious() ?? $e;
+
+                throw WriteFailed::for(
+                    $this->table,
+                    $e::class,
+                    $e->errorInfo[0] ?? null,
+                    $e->errorInfo[1] ?? null,
+                    $this->causedByLostConnection($cause),
+                    $this->causedByConcurrencyError($cause),
+                );
+            }
         }
     }
 
@@ -146,25 +172,32 @@ final class DocumentTable
             ->pluck('id')
             ->all();
 
-        $rows = $ids === [] ? [] : $this->query()->whereIn('id', $ids)->get(['id', 'event_id', 'document'])->keyBy('id')->all();
-        $hits = [];
+        return ['hits' => $this->hits($ids), 'total' => $total];
+    }
 
-        // In the sorted order. A row pruned since its id was read is left out.
-        foreach ($ids as $id) {
-            if (isset($rows[$id])) {
-                $hits[] = $this->hit($rows[$id]);
-            }
-        }
+    /**
+     * The first records a filtered query selects, oldest first, ties in the order they were first written, and how
+     * many it selects in all.
+     *
+     * @return array{hits: list<array<string, mixed>>, total: int}
+     */
+    public function oldest(Builder $filtered, int $limit): array
+    {
+        $query = clone $filtered;
+        $total = (clone $query)->count();
 
-        return ['hits' => $hits, 'total' => $total];
+        // Ids first, documents after, for the reason page() gives.
+        $ids = $query->orderBy('occurred_at')->orderBy('id')->limit($limit)->pluck('id')->all();
+
+        return ['hits' => $this->hits($ids), 'total' => $total];
     }
 
     /**
      * @return array<string, mixed>|null
      */
-    public function find(string $eventId): ?array
+    public function find(string $id): ?array
     {
-        $row = $this->query()->where('event_id', $eventId)->first(['event_id', 'document']);
+        $row = $this->query()->where($this->key, $id)->first([$this->key, 'document']);
 
         return $row === null ? null : $this->hit($row);
     }
@@ -172,13 +205,14 @@ final class DocumentTable
     /**
      * Distinct values of a column for the filter dropdowns, in order, without nulls, at most $limit of them.
      *
+     * @param  array<string, string>  $where  column => value the rows must hold
      * @return list<string>
      */
-    public function distinct(string $column, int $limit): array
+    public function distinct(string $column, int $limit, array $where = []): array
     {
         $values = $this->connection instanceof Connection && $this->connection->getDriverName() === 'pgsql'
-            ? $this->skipScan($column, $limit)
-            : $this->query()->whereNotNull($column)->distinct()->orderBy($column)->limit($limit)->pluck($column)->all();
+            ? $this->skipScan($column, $limit, $where)
+            : $this->query()->where($where)->whereNotNull($column)->distinct()->orderBy($column)->limit($limit)->pluck($column)->all();
 
         return array_values(array_map(static fn (mixed $value): string => (string) $value, $values));
     }
@@ -233,24 +267,52 @@ final class DocumentTable
     /**
      * The same values as the plain DISTINCT query, read with a recursive skip scan of the column's index: each step
      * jumps to the next larger value. PostgreSQL before 18 has no skip scan of its own, so its DISTINCT reads every
-     * index entry; this reads one per distinct value, and the outer LIMIT stops the recursion early.
+     * index entry; this reads one per distinct value, and the outer LIMIT stops the recursion early. The equalities
+     * narrow every step, so an index that starts with their columns, followed by $column, serves it.
      *
+     * @param  array<string, string>  $where
      * @return list<mixed>
      */
-    private function skipScan(string $column, int $limit): array
+    private function skipScan(string $column, int $limit, array $where): array
     {
         $grammar = $this->query()->getGrammar();
         $value   = $grammar->wrap($column);
         $table   = $grammar->wrapTable($this->table);
+        $equals  = implode('', array_map(
+            static fn (string $name): string => ' and '.$grammar->wrap($name).' = ?',
+            array_keys($where),
+        ));
+        $values = array_values($where);
 
         $sql = 'with recursive skip_scan(value) as ('
-            ."(select {$value} from {$table} where {$value} is not null order by {$value} limit 1)"
+            ."(select {$value} from {$table} where {$value} is not null{$equals} order by {$value} limit 1)"
             .' union all'
-            ." select (select {$value} from {$table} where {$value} > skip_scan.value order by {$value} limit 1)"
+            ." select (select {$value} from {$table} where {$value} > skip_scan.value{$equals} order by {$value} limit 1)"
             .' from skip_scan where skip_scan.value is not null'
             .') select value from skip_scan where value is not null limit ?';
 
-        return array_column($this->connection->select($sql, [$limit]), 'value');
+        // The equalities are bound once for the first value and once for each step after it.
+        return array_column($this->connection->select($sql, [...$values, ...$values, $limit]), 'value');
+    }
+
+    /**
+     * The hits for a list of ids, in the list's order. A row pruned since its id was read is left out.
+     *
+     * @param  array<int, mixed>  $ids
+     * @return list<array<string, mixed>>
+     */
+    private function hits(array $ids): array
+    {
+        $rows = $ids === [] ? [] : $this->query()->whereIn('id', $ids)->get(['id', $this->key, 'document'])->keyBy('id')->all();
+        $hits = [];
+
+        foreach ($ids as $id) {
+            if (isset($rows[$id])) {
+                $hits[] = $this->hit($rows[$id]);
+            }
+        }
+
+        return $hits;
     }
 
     /**
@@ -326,6 +388,6 @@ final class DocumentTable
         /** @var array<string, mixed> $document */
         $document = json_decode((string) $row->document, true, self::DECODE_DEPTH, JSON_THROW_ON_ERROR);
 
-        return $document + ['_id' => $row->event_id];
+        return $document + ['_id' => $row->{$this->key}];
     }
 }

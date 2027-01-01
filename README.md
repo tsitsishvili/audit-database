@@ -5,11 +5,14 @@
 [![License](https://img.shields.io/packagist/l/tsitsishvili/audit-database)](LICENSE)
 
 `tsitsishvili/audit-database` is the database storage driver for
-[Elastic Audit](https://github.com/tsitsishvili/audit-core#readme). It stores HTTP and activity audit logs in MySQL 8+,
-MariaDB 10.6+, PostgreSQL 13+ or SQLite 3.35+, with no Elasticsearch needed. It requires
-[`tsitsishvili/audit-core`](https://github.com/tsitsishvili/audit-core#readme) `^1.4`, which Composer installs with it.
-Performance monitoring (metrics, profiles and the spans on the trace page) needs the
-[Elasticsearch driver](https://github.com/tsitsishvili/elastic-audit#readme).
+[Elastic Audit](https://github.com/tsitsishvili/audit-core#readme). It stores HTTP and activity audit logs and
+performance data (metrics, profiles and the spans on the trace page) in MySQL 8+, MariaDB 10.6+, PostgreSQL 13+ or
+SQLite 3.35+, with no Elasticsearch needed. It requires
+[`tsitsishvili/audit-core`](https://github.com/tsitsishvili/audit-core#readme) `^1.5`, which Composer installs with it.
+
+On MySQL and MariaDB the `audit_metrics` table needs InnoDB's default `DYNAMIC` row format (or `COMPRESSED`) and a page
+size of 16 KB, the default, or more, because one of its indexes is about 1,700 bytes wide. The migrations create this
+table whether or not you use performance monitoring.
 
 This repository is the source of the package. Issues and pull requests are welcome here; the dashboards and the
 installer live in [`tsitsishvili/audit-core`](https://github.com/tsitsishvili/audit-core#readme).
@@ -21,7 +24,7 @@ Elastic Audit is one core and three storage drivers, each in its own repository:
 | Package | Role |
 |---|---|
 | [`tsitsishvili/audit-core`](https://github.com/tsitsishvili/audit-core#readme) | The core: capture, redaction, queued writes, dashboards, the MCP server, the installer and the health command |
-| [`tsitsishvili/elastic-audit`](https://github.com/tsitsishvili/elastic-audit#readme) | The Elasticsearch driver, and the metrics and profile store behind performance monitoring |
+| [`tsitsishvili/elastic-audit`](https://github.com/tsitsishvili/elastic-audit#readme) | The Elasticsearch driver, for logs and performance data |
 | [`tsitsishvili/audit-database`](https://github.com/tsitsishvili/audit-database#readme) | The database driver: MySQL, MariaDB, PostgreSQL or SQLite. This repository |
 | [`tsitsishvili/audit-file`](https://github.com/tsitsishvili/audit-file#readme) | The file driver: daily JSON Lines files on one server |
 
@@ -32,10 +35,10 @@ composer require tsitsishvili/audit-database
 php artisan elastic-audit:install
 ```
 
-The installer asks which subsystems to set up, writes their driver to `.env`, publishes the config and the migrations,
+The installer asks which features to set up, writes their driver to `.env`, publishes the config and the migrations,
 and asks before it runs `php artisan migrate`. It does not set `AUDIT_DB_CONNECTION`, so set that first (see step 1)
-when the tables belong on another connection. `--http-driver=database` and `--activity-driver=database` answer without
-asking; audit-core's README lists the
+when the tables belong on another connection. `--http-driver=database`, `--activity-driver=database` and
+`--metrics-driver=database` answer without asking; audit-core's README lists the
 [installer's options](https://github.com/tsitsishvili/audit-core/blob/main/README.md#installer). Starting from the core
 alone, the installer can also fetch this package. To do it by hand instead:
 
@@ -54,6 +57,11 @@ alone, the installer can also fetch this package. To do it by hand instead:
     AUDIT_DB_CONNECTION=audit
     ```
 
+    For performance monitoring, also set `ELASTIC_AUDIT_METRICS_ENABLED=true`. If your published
+    `config/elastic_audit_metrics.php` has `elasticsearch` as the default of its `driver` key, set
+    `ELASTIC_AUDIT_METRICS_DRIVER=database` too, or remove the default from that line. See
+    [Performance data](#performance-data) for where its data goes.
+
 2. Publish the migrations once and run them. The package does not load its migrations by itself, so your application
    decides when the schema changes. Each publish copies them again under a new date, so do not publish them twice.
    `--tag=elastic-audit-database` publishes the config and the migrations together.
@@ -68,6 +76,8 @@ alone, the installer can also fetch this package. To do it by hand instead:
     ```php
     Schedule::command('http-logs:prune')->daily();
     Schedule::command('activity-logs:prune')->daily();
+    Schedule::command('elastic-audit:metrics:prune')->daily();    // with performance monitoring
+    Schedule::command('elastic-audit:profiles:prune')->daily();   // with PHP profiles
     ```
 
 4. Check the connection, tables and columns with `php artisan elastic-audit:health`.
@@ -75,19 +85,103 @@ alone, the installer can also fetch this package. To do it by hand instead:
 Then use the logging API as with any driver: `HttpLog::make(...)` for outgoing requests and `ActivityLog::record(...)`
 or the `ActivityLoggable` trait for activity. See [Documentation](#documentation).
 
+## Performance data
+
+Transactions and spans go to the `audit_metrics` table and PHP profiles to `audit_profiles`, on the audit connection.
+The [Metrics Guide](https://github.com/tsitsishvili/audit-core/blob/main/METRICS.md) covers enabling and capture.
+
+No driver setting is needed when this is the storage the logs use, with one exception: audit-core before 1.5 published
+a `config/elastic_audit_metrics.php` that names Elasticsearch as the default, and your copy keeps it:
+
+```php
+'driver' => env('ELASTIC_AUDIT_METRICS_DRIVER', 'elasticsearch'),
+```
+
+With that line, and without the Elasticsearch driver, nothing is captured. Set `ELASTIC_AUDIT_METRICS_DRIVER=database`,
+or remove the default from the line. The variable selects the database whatever the logs use.
+
+The guide gives the [order of the default](https://github.com/tsitsishvili/audit-core/blob/main/METRICS.md#the-default):
+with the Elasticsearch driver also installed, for example, an unset `ACTIVITY_LOGS_DRIVER` keeps performance data in
+Elasticsearch.
+
+The database suits production use, within these limits:
+
+- The metrics table grows fast: every query, cache call and outgoing request of a sampled transaction is a row. Control
+  it with the sampling rates, the minimum durations and the retention settings.
+- A database has no lifecycle policy, so schedule `elastic-audit:metrics:prune` and `elastic-audit:profiles:prune`
+  daily. Nothing else deletes expired rows.
+
+Performance figures differ from the Elasticsearch driver's in these ways, on top of the
+[differences that apply to logs](https://github.com/tsitsishvili/audit-core/blob/main/AUDIT_LOGS.md#differences-from-elasticsearch)
+(the Metrics Guide [compares the storages](https://github.com/tsitsishvili/audit-core/blob/main/METRICS.md#differences-between-storages)):
+
+- Percentiles over the whole window are exact (nearest rank).
+- There is no percentile per chart bucket, so the overview chart has no p95 line and a function's trend shows calls per
+  bucket.
+- A function trend moves from hours to days on a long window. Past 50,000 trend points in all, or 250,000 rows read for
+  them (one per function and quarter hour with calls), the functions page shows its figures without trends.
+- Function and transaction names are compared exactly on every database (the `name` column has a binary collation on
+  MySQL and MariaDB), while the `name` filter ignores case, on SQLite that of ASCII letters only.
+
 ## Configuration
 
 | Env variable | Config key | Default |
 |---|---|---|
 | `HTTP_LOGS_DRIVER` | `http_logs.driver` | `elasticsearch` |
 | `ACTIVITY_LOGS_DRIVER` | `activity_logs.driver` | `elasticsearch` |
+| `ELASTIC_AUDIT_METRICS_DRIVER` | `elastic_audit_metrics.driver` | none, [where the logs go](https://github.com/tsitsishvili/audit-core/blob/main/METRICS.md#the-default) |
 | `AUDIT_DB_CONNECTION` | `audit_database.connection` | none, the default connection |
 | none | `audit_database.tables.http_logs` | `audit_http_logs` |
 | none | `audit_database.tables.activity_logs` | `audit_activity_logs` |
+| none | `audit_database.tables.metrics` | `audit_metrics` |
+| none | `audit_database.tables.profiles` | `audit_profiles` |
 
 The migrations read the connection and the table names from `config/audit_database.php` when they run, so set them
 before running `php artisan migrate`; the published migrations need no editing. The table names have no env variable.
 The driver reads the same names, so changing them after the migrations have run means renaming the tables too.
+
+## Upgrading to 1.4
+
+1.4 requires `tsitsishvili/audit-core` 1.5 and stores performance data in two new tables, `audit_metrics` and
+`audit_profiles`. Both are created whether or not you use performance monitoring.
+
+**Migrate before the new code serves requests or runs queue workers.** With `ELASTIC_AUDIT_METRICS_ENABLED=true` and the
+database as the storage for performance data, capture starts as soon as the new code runs, also in an application where
+monitoring was enabled but off for want of a storage. Until the tables exist, the metric and profile jobs fail and land
+in `failed_jobs`; `php artisan queue:retry` recovers them after the migration.
+
+**Performance data in Elasticsearch, logs in the database?** Without a driver setting, what decides is the first of the
+activity logs' storage and the HTTP logs' storage that can hold performance data. From this version the database can, so
+with `ACTIVITY_LOGS_DRIVER=database` the data moves from Elasticsearch to the database when you update, unless
+`ELASTIC_AUDIT_METRICS_DRIVER` is set or your published `config/elastic_audit_metrics.php` has `elasticsearch` as the
+default of its `driver` key. To check, open the file and look for this line:
+
+```php
+'driver' => env('ELASTIC_AUDIT_METRICS_DRIVER', 'elasticsearch'),
+```
+
+A copy without a `driver` key (`elastic-audit` 6 and earlier published it that way), or with no default on that line,
+does not keep the data in Elasticsearch.
+
+With only the HTTP logs in the database, the data stays in Elasticsearch while the activity logs are stored there too,
+which is their default. It moves if they are on a driver that cannot hold performance data, such as an `audit-file`
+older than 1.3. To keep the data in Elasticsearch in every case, set `ELASTIC_AUDIT_METRICS_DRIVER=elasticsearch` before
+updating either driver.
+
+1. Re-run the installer. It publishes the two new migrations and keeps one copy of each migration you already have:
+
+    ```bash
+    php artisan elastic-audit:install
+    ```
+
+2. Create the tables:
+
+    ```bash
+    php artisan migrate
+    ```
+
+Do not run `vendor:publish` for the migrations again: it would copy the ones you have under new dates, and `migrate`
+would stop on them.
 
 ## Upgrading to 1.3
 
@@ -159,8 +253,8 @@ The guides live in [audit-core](https://github.com/tsitsishvili/audit-core#readm
   `ActivityLoggable` trait and the activity dashboard.
 - [MCP Server Guide](https://github.com/tsitsishvili/audit-core/blob/main/MCP.md): the optional read-only MCP server.
   Its tools read from this driver too.
-- [Metrics Guide](https://github.com/tsitsishvili/audit-core/blob/main/METRICS.md): performance monitoring, which needs
-  the [Elasticsearch driver](https://github.com/tsitsishvili/elastic-audit#performance-monitoring-storage) as its store.
+- [Metrics Guide](https://github.com/tsitsishvili/audit-core/blob/main/METRICS.md): performance monitoring, its capture
+  settings and dashboard. This driver can be its store; see [Performance data](#performance-data).
 - [Agent Guide](https://github.com/tsitsishvili/audit-core/blob/main/AGENTS.md): the rules for AI coding agents
   integrating Elastic Audit.
 

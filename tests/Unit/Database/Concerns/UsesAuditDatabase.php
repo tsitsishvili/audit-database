@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace Tsitsishvili\ElasticAudit\Tests\Unit\Database\Concerns;
 
+use Closure;
 use Illuminate\Support\Facades\Artisan;
+use Tsitsishvili\ElasticAudit\Database\Support\WriteFailed;
 use Tsitsishvili\ElasticAudit\Tests\TestCase;
 
 /**
@@ -84,6 +86,36 @@ trait UsesAuditDatabase
     }
 
     /**
+     * A write that fails is logged and kept in failed_jobs, so its error names the table and the database's error
+     * code and carries nothing of what was being written. The marker must be longer than the 15 characters a stack
+     * trace shows of a string argument, or the test's own call of this method puts it there.
+     *
+     * @param  Closure(): void  $write  writes $marker, which the database refuses
+     * @param  string  $phrase  what the message ends with for the framework's detectors, after a space
+     */
+    protected function assertFailedWriteKeepsTheRecordToItself(Closure $write, string $table, string $marker, string $phrase = ''): WriteFailed
+    {
+        try {
+            $write();
+        } catch (WriteFailed $e) {
+            $this->assertMatchesRegularExpression(
+                '/^Could not write to \['.preg_quote($table, '/').'\] \(QueryException, SQLSTATE [0-9A-Z]{5}(, driver code \d+)?\)\. Run php artisan elastic-audit:health\.'.preg_quote($phrase, '/').'$/',
+                $e->getMessage(),
+            );
+            $this->assertNull($e->getPrevious());
+
+            foreach ([$e->getMessage(), (string) $e] as $text) {
+                $this->assertStringNotContainsString($marker, $text);
+                $this->assertStringNotContainsStringIgnoringCase('insert', $text);
+            }
+
+            return $e;
+        }
+
+        $this->fail('The write did not fail.');
+    }
+
+    /**
      * @param  string|list<string>  $path
      */
     private function runAuditMigrations(string|array $path): void
@@ -109,8 +141,12 @@ trait UsesAuditDatabase
         $tables = array_unique([
             'audit_http_logs',
             'audit_activity_logs',
+            'audit_metrics',
+            'audit_profiles',
             (string) config('audit_database.tables.http_logs'),
             (string) config('audit_database.tables.activity_logs'),
+            (string) config('audit_database.tables.metrics'),
+            (string) config('audit_database.tables.profiles'),
         ]);
 
         foreach (array_filter($tables) as $table) {

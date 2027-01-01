@@ -13,8 +13,8 @@ use Tsitsishvili\ElasticAudit\Tests\TestCase;
 
 /**
  * The installer in an application that installed only the database driver: the database is the one storage
- * installer, so the storage question lists the others as not installed, and the Elasticsearch-only features fetch
- * the Elasticsearch driver.
+ * installer, so the storage question lists the others as not installed, and every feature, Performance and PHP
+ * profiles among them, is set up on the database with nothing to fetch.
  */
 class InstallCommandTest extends TestCase
 {
@@ -23,7 +23,7 @@ class InstallCommandTest extends TestCase
     private const FEATURE_CHOICES = [
         'activity' => 'Activity logs   model changes and who made them',
         'http'     => 'HTTP logs       outgoing calls and incoming callbacks',
-        'metrics'  => 'Performance     requests, queries, jobs (APM); needs Elasticsearch',
+        'metrics'  => 'Performance     requests, queries, jobs (APM)',
         'profiles' => 'PHP profiles    part of Performance; needs Excimer or XHProf',
         'mcp'      => 'MCP server      ask Claude/ChatGPT; needs laravel/mcp',
     ];
@@ -38,6 +38,15 @@ class InstallCommandTest extends TestCase
 
     private const MIGRATE = 'Run php artisan migrate now?';
 
+    /** The package's migrations without their dates, in name order. */
+    private const MIGRATIONS = [
+        'add_source_columns_to_audit_log_tables.php',
+        'create_audit_activity_logs_table.php',
+        'create_audit_http_logs_table.php',
+        'create_audit_metrics_table.php',
+        'create_audit_profiles_table.php',
+    ];
+
     private string $directory;
 
     protected function tearDown(): void
@@ -47,7 +56,7 @@ class InstallCommandTest extends TestCase
         parent::tearDown();
     }
 
-    public function test_metrics_offered_and_marked_as_needing_elasticsearch(): void
+    public function test_metrics_offered_without_needing_elasticsearch(): void
     {
         $this->skipWithoutEnvWriter();
 
@@ -68,17 +77,18 @@ class InstallCommandTest extends TestCase
         $this->assertSame('false', $env['ELASTIC_AUDIT_PROFILES_ENABLED']);
     }
 
-    public function test_metrics_flags_fetch_the_elasticsearch_driver(): void
+    public function test_metrics_flags_use_the_database(): void
     {
+        $this->skipWithoutEnvWriter();
+
         $this->artisan('elastic-audit:install', ['--activity' => true, '--profiles' => true, '--no-interaction' => true])
             ->assertSuccessful();
 
-        $this->assertSame(
-            [[['tsitsishvili/elastic-audit'], 'global']],
-            $this->app->make(ComposerRequire::class)->runs,
-        );
-        // The second run does the setup, so this one publishes and writes nothing.
-        $this->assertSame(['.env'], array_values(array_diff(scandir($this->directory), ['.', '..'])));
+        $env = $this->env('.env');
+        $this->assertSame('database', $env['ELASTIC_AUDIT_METRICS_DRIVER']);
+        $this->assertSame('true', $env['ELASTIC_AUDIT_METRICS_ENABLED']);
+        $this->assertSame('true', $env['ELASTIC_AUDIT_PROFILES_ENABLED']);
+        $this->assertSame([], $this->app->make(ComposerRequire::class)->runs);
     }
 
     public function test_all_sets_up_the_offered_features_without_the_elasticsearch_installer(): void
@@ -93,8 +103,12 @@ class InstallCommandTest extends TestCase
         $this->assertSame('true', $env['ELASTIC_AUDIT_MCP_ENABLED']);
         $this->assertSame('database', $env['ACTIVITY_LOGS_DRIVER']);
         $this->assertSame('database', $env['HTTP_LOGS_DRIVER']);
-        $this->assertArrayNotHasKey('ELASTIC_AUDIT_METRICS_ENABLED', $env);
-        $this->assertFileDoesNotExist(config_path('elastic_audit_metrics.php'));
+        $this->assertSame('true', $env['ELASTIC_AUDIT_METRICS_ENABLED']);
+        $this->assertSame('true', $env['ELASTIC_AUDIT_PROFILES_ENABLED']);
+        $this->assertSame('database', $env['ELASTIC_AUDIT_METRICS_DRIVER']);
+        $this->assertFileExists(config_path('elastic_audit_metrics.php'));
+        $this->assertFileDoesNotExist(config_path('log_elasticsearch.php'));
+        $this->assertSame([], $this->app->make(ComposerRequire::class)->runs);
     }
 
     public function test_http_logs_on_the_database_without_interaction(): void
@@ -112,7 +126,7 @@ class InstallCommandTest extends TestCase
         $this->assertFileExists(config_path('audit_database.php'));
         $this->assertFileDoesNotExist(config_path('log_elasticsearch.php'));
         $this->assertSame(
-            ['add_source_columns_to_audit_log_tables.php', 'create_audit_activity_logs_table.php', 'create_audit_http_logs_table.php'],
+            self::MIGRATIONS,
             collect($this->migrations())->map(fn (string $file): string => substr($file, 18))->sort()->values()->all(),
         );
     }
@@ -123,15 +137,17 @@ class InstallCommandTest extends TestCase
 
         $this->artisan('elastic-audit:install', $install)->assertSuccessful();
         $published = $this->migrations();
-        $this->assertCount(3, $published);
+        $this->assertCount(5, $published);
         // vendor:publish dates each migration it copies, so a later run gives the copies other names.
         $this->travel(1)->hours();
 
-        $this->artisan('elastic-audit:install', $install)
-            ->expectsOutputToContain('Kept '.database_path('migrations/'.$published[0]))
-            ->expectsOutputToContain('Kept '.database_path('migrations/'.$published[1]))
-            ->expectsOutputToContain('Kept '.database_path('migrations/'.$published[2]))
-            ->assertSuccessful();
+        $rerun = $this->artisan('elastic-audit:install', $install);
+
+        foreach ($published as $migration) {
+            $rerun->expectsOutputToContain('Kept '.database_path('migrations/'.$migration));
+        }
+
+        $rerun->assertSuccessful()->run();
 
         $this->assertSame($published, $this->migrations());
     }
@@ -156,10 +172,14 @@ class InstallCommandTest extends TestCase
 
         $migrations = $this->migrations();
 
-        // The new one is dated after the two it alters, so it also runs last on an empty database.
-        $this->assertCount(3, $migrations);
+        // The new ones are dated after the two they follow, so the one that alters those tables also runs after them on
+        // an empty database.
+        $this->assertCount(5, $migrations);
         $this->assertSame($had, array_slice($migrations, 0, 2));
-        $this->assertStringEndsWith('_add_source_columns_to_audit_log_tables.php', $migrations[2]);
+        $this->assertSame(
+            ['add_source_columns_to_audit_log_tables.php', 'create_audit_metrics_table.php', 'create_audit_profiles_table.php'],
+            array_map(fn (string $file): string => substr($file, 18), array_slice($migrations, 2)),
+        );
     }
 
     public function test_a_storage_installed_for_another_environment_is_published_but_not_set_up(): void
@@ -173,7 +193,7 @@ class InstallCommandTest extends TestCase
 
         $this->assertFileExists(config_path('audit_database.php'));
         $this->assertSame(
-            ['add_source_columns_to_audit_log_tables.php', 'create_audit_activity_logs_table.php', 'create_audit_http_logs_table.php'],
+            self::MIGRATIONS,
             collect($this->migrations())->map(fn (string $file): string => substr($file, 18))->sort()->values()->all(),
         );
         $this->assertFalse(Schema::hasTable('audit_activity_logs'));

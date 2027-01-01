@@ -5,10 +5,18 @@ declare(strict_types=1);
 namespace Tsitsishvili\ElasticAudit\Tests\Unit\Database;
 
 use Carbon\CarbonImmutable;
+use Illuminate\Contracts\Database\LostConnectionDetector;
 use Illuminate\Database\Connection;
+use Illuminate\Database\DetectsConcurrencyErrors;
+use Illuminate\Database\DetectsLostConnections;
 use Illuminate\Database\Events\QueryExecuted;
+use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
+use PDOException;
+use PHPUnit\Framework\Attributes\DataProvider;
+use Throwable;
 use Tsitsishvili\ElasticAudit\Database\Support\DocumentTable;
+use Tsitsishvili\ElasticAudit\Database\Support\WriteFailed;
 use Tsitsishvili\ElasticAudit\Tests\TestCase;
 use Tsitsishvili\ElasticAudit\Tests\Unit\Database\Concerns\UsesAuditDatabase;
 
@@ -286,6 +294,191 @@ final class DocumentTableTest extends TestCase
                 str_starts_with((string) ($this->audit()->getQueryLog()[0]['query'] ?? ''), 'with recursive'),
             );
         }
+    }
+
+    public function test_distinct_lists_only_the_values_of_rows_matching_every_equality(): void
+    {
+        $this->documents()->upsert([
+            $this->row('1', action: 'a'),
+            $this->row('2', action: 'b'),
+            $this->row('3', action: 'c'),
+            $this->row('4', action: 'd'),
+        ]);
+        $this->audit()->table(self::TABLE)->whereIn('event_id', ['2', '3', '4'])->update(['actor_type' => 'user']);
+        $this->audit()->table(self::TABLE)->whereIn('event_id', ['1', '2', '4'])->update(['entity_type' => 'order']);
+
+        // On PostgreSQL this is the skip scan, whose every step has to keep to the equalities.
+        $this->assertSame(['b', 'd'], $this->documents()->distinct('action', 10, ['actor_type' => 'user', 'entity_type' => 'order']));
+        $this->assertSame(['b'], $this->documents()->distinct('action', 1, ['actor_type' => 'user', 'entity_type' => 'order']));
+        $this->assertSame([], $this->documents()->distinct('action', 10, ['actor_type' => 'nobody']));
+    }
+
+    public function test_a_failed_upsert_reports_the_table_and_error_code_without_the_rows(): void
+    {
+        $documents = new DocumentTable($this->audit(), 'absent_table', []);
+        $row       = $this->row('event', action: 'a-secret-column-value', record: ['token' => 'a-secret-document-value']);
+
+        foreach (['a-secret-column-value', 'a-secret-document-value'] as $marker) {
+            $this->assertFailedWriteKeepsTheRecordToItself(static fn () => $documents->upsert([$row]), 'absent_table', $marker);
+        }
+    }
+
+    /**
+     * The framework's detectors read messages: a worker stops on a lost connection, and a transaction handles a
+     * deadlock, only when the error's message says so.
+     *
+     * @param  array{string, int|null, string|null}|null  $errorInfo
+     */
+    #[DataProvider('recognisedFailures')]
+    public function test_a_failed_upsert_still_tells_the_framework_what_happened(string $message, int $code, ?array $errorInfo, string $phrase): void
+    {
+        $row = $this->row('event', record: ['token' => 'a-secret-document-value']);
+        $this->refuseStatements(self::driverError($message, $code, $errorInfo));
+
+        $error = $this->assertFailedWriteKeepsTheRecordToItself(
+            fn () => $this->documents()->upsert([$row]),
+            self::TABLE,
+            'a-secret-document-value',
+            $phrase,
+        );
+
+        $this->assertSame($phrase === ' Lost connection.', self::detector()->lostConnection($error));
+        $this->assertSame($phrase === ' Deadlock found when trying to get lock.', self::detector()->concurrencyError($error));
+    }
+
+    /**
+     * @return array<string, array{string, int, array{string, int|null, string|null}|null, string}>
+     */
+    public static function recognisedFailures(): array
+    {
+        $lost     = ' Lost connection.';
+        $deadlock = ' Deadlock found when trying to get lock.';
+
+        return [
+            'MySQL connection gone'  => ['SQLSTATE[HY000]: General error: 2006 MySQL server has gone away', 0, ['HY000', 2006, 'MySQL server has gone away'], $lost],
+            'PostgreSQL closed'      => ['SQLSTATE[HY000]: General error: 7 server closed the connection unexpectedly', 0, ['HY000', 7, 'server closed the connection unexpectedly'], $lost],
+            'MySQL deadlock'         => ['SQLSTATE[40001]: Serialization failure: 1213 Deadlock found when trying to get lock; try restarting transaction', 40001, ['40001', 1213, 'Deadlock found when trying to get lock'], $deadlock],
+            'PostgreSQL deadlock'    => ['SQLSTATE[40P01]: Deadlock detected: 7 ERROR:  deadlock detected', 0, ['40P01', 7, 'ERROR:  deadlock detected'], $deadlock],
+            'known by its code only' => ['SQLSTATE[40001]: Serialization failure: 7 ERROR:  could not serialize access', 40001, ['40001', 7, 'ERROR:  could not serialize access'], $deadlock],
+            'any other failure'      => ['SQLSTATE[23000]: Integrity constraint violation: 1048 Column cannot be null', 23000, ['23000', 1048, 'Column cannot be null'], ''],
+        ];
+    }
+
+    public function test_a_record_that_mentions_a_lost_connection_or_a_deadlock_is_not_taken_for_one(): void
+    {
+        $documents = new DocumentTable($this->audit(), 'absent_table', []);
+        $marker    = 'Lost connection. Deadlock found when trying to get lock.';
+
+        // The framework's exception quotes the record, so its own message would match both.
+        $this->assertFailedWriteKeepsTheRecordToItself(fn () => $documents->upsert([$this->row('event', action: $marker)]), 'absent_table', $marker);
+    }
+
+    public function test_an_applications_own_detectors_are_honoured(): void
+    {
+        if (! interface_exists(LostConnectionDetector::class)) {
+            $this->markTestSkipped('This version of the framework has no detector to replace.');
+        }
+
+        $this->app->bind(LostConnectionDetector::class, static fn (): LostConnectionDetector => new class implements LostConnectionDetector
+        {
+            public function causedByLostConnection(Throwable $e): bool
+            {
+                return str_contains($e->getMessage(), 'the proxy hung up');
+            }
+        });
+
+        $this->refuseStatements(self::driverError('the proxy hung up', 0, ['HY000', 1, 'the proxy hung up']));
+
+        $this->assertFailedWriteKeepsTheRecordToItself(
+            fn () => $this->documents()->upsert([$this->row('event', action: 'a-secret-column-value')]),
+            self::TABLE,
+            'a-secret-column-value',
+            ' Lost connection.',
+        );
+    }
+
+    public function test_a_transaction_is_tried_again_after_a_deadlock_in_a_write(): void
+    {
+        $attempts = 0;
+        $deadlock = self::driverError('SQLSTATE[40001]: Serialization failure: 1213 Deadlock found when trying to get lock', 40001, ['40001', 1213, 'Deadlock']);
+
+        $this->audit()->beforeExecuting(static function (string $query, array $bindings) use (&$attempts, $deadlock): void {
+            if (++$attempts === 1) {
+                throw new QueryException('audit', $query, $bindings, $deadlock);
+            }
+        });
+
+        $this->audit()->transaction(fn () => $this->documents()->upsert([$this->row('event')]), 2);
+
+        $this->assertSame(2, $attempts);
+        $this->assertSame(1, $this->audit()->table(self::TABLE)->count());
+    }
+
+    public function test_a_failed_upserts_error_is_made_of_scalars_only(): void
+    {
+        $documents = new DocumentTable($this->audit(), 'absent_table', []);
+        $collects  = ini_set('zend.exception_ignore_args', '0');
+
+        try {
+            $documents->upsert([$this->row('event')]);
+            $this->fail('The write did not fail.');
+        } catch (WriteFailed $e) {
+            $frames = array_values(array_filter($e->getTrace(), static fn (array $frame): bool => ($frame['class'] ?? null) === WriteFailed::class));
+
+            // The caught exception holds the statement and its values, and a trace keeps the arguments of its frames.
+            $this->assertNotSame([], $frames);
+
+            foreach ($frames as $frame) {
+                $this->assertNotSame([], $frame['args'] ?? []);
+
+                foreach ($frame['args'] ?? [] as $argument) {
+                    $this->assertTrue($argument === null || is_scalar($argument), get_debug_type($argument).' in the trace.');
+                }
+            }
+        } finally {
+            ini_set('zend.exception_ignore_args', (string) $collects);
+        }
+    }
+
+    /**
+     * Makes every later statement on the audit connection fail as the framework reports a driver's error.
+     */
+    private function refuseStatements(PDOException $error): void
+    {
+        $this->audit()->beforeExecuting(static function (string $query, array $bindings) use ($error): void {
+            throw new QueryException('audit', $query, $bindings, $error);
+        });
+    }
+
+    /**
+     * @param  array{string, int|null, string|null}|null  $errorInfo
+     */
+    private static function driverError(string $message, int $code, ?array $errorInfo): PDOException
+    {
+        $error            = new PDOException($message, $code);
+        $error->errorInfo = $errorInfo;
+
+        return $error;
+    }
+
+    /** The framework's detection, as its queue worker and its transactions use it. */
+    private static function detector(): object
+    {
+        return new class
+        {
+            use DetectsConcurrencyErrors;
+            use DetectsLostConnections;
+
+            public function lostConnection(Throwable $e): bool
+            {
+                return $this->causedByLostConnection($e);
+            }
+
+            public function concurrencyError(Throwable $e): bool
+            {
+                return $this->causedByConcurrencyError($e);
+            }
+        };
     }
 
     /** A value inside $levels arrays. */

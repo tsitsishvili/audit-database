@@ -55,6 +55,16 @@ class DatabaseServiceProvider extends ServiceProvider
                 $app->make('db')->connection($app->make('config')->get('audit_database.connection')),
                 (string) $app->make('config')->get('audit_database.tables.activity_logs', 'audit_activity_logs'),
             ));
+
+            $stores->extend(AuditStores::METRICS, 'database', fn (Container $app): DatabaseMetricsStore => new DatabaseMetricsStore(
+                $app->make('db')->connection($app->make('config')->get('audit_database.connection')),
+                (string) $app->make('config')->get('audit_database.tables.metrics', 'audit_metrics'),
+            ));
+
+            $stores->extend(AuditStores::PROFILES, 'database', fn (Container $app): DatabaseProfileStore => new DatabaseProfileStore(
+                $app->make('db')->connection($app->make('config')->get('audit_database.connection')),
+                (string) $app->make('config')->get('audit_database.tables.profiles', 'audit_profiles'),
+            ));
         });
     }
 }

@@ -7,6 +7,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+Two new tables, so re-run the installer and migrate before the new code serves requests: see
+[Upgrading to 1.4](README.md#upgrading-to-14).
+
+### Added
+
+- Performance data can be stored in the database: transactions and spans in `audit_metrics`, PHP profiles in
+  `audit_profiles`, on the audit connection, with the table names in `audit_database.tables.metrics` and
+  `audit_database.tables.profiles`. Two new migrations create them, and `php artisan elastic-audit:install` publishes
+  them without copying the migrations an application already has. Schedule `elastic-audit:metrics:prune` and
+  `elastic-audit:profiles:prune`.
+- `php artisan elastic-audit:health` checks both tables and their columns when performance data goes to the database.
+
+### Changed
+
+- 1.4 requires `tsitsishvili/audit-core` ^1.5.
+- Without a driver setting, performance data goes to the first of the activity logs' storage and the HTTP logs' storage
+  that can hold it, and the database now can. With the Elasticsearch driver installed and
+  `ACTIVITY_LOGS_DRIVER=database`, performance data therefore moves to the database on updating, unless
+  `ELASTIC_AUDIT_METRICS_DRIVER` is set or the published `config/elastic_audit_metrics.php` has `elasticsearch` as the
+  default of its `driver` key (a copy without that key, or without a default, does not count). With only the HTTP logs
+  in the database it moves too when the activity logs are on a driver that cannot hold performance data, such as an
+  `audit-file` older than 1.3. To keep it in Elasticsearch, set `ELASTIC_AUDIT_METRICS_DRIVER=elasticsearch` before
+  updating either driver.
+- An application that already has `ELASTIC_AUDIT_METRICS_ENABLED=true`, but had no store for its performance data and so
+  captured nothing, starts capturing to the database as soon as this version is deployed when the database is its
+  configured metrics driver or, with none configured, the storage its logs use: migrate first, or prevent it with
+  `ELASTIC_AUDIT_METRICS_ENABLED=false` or another driver in `ELASTIC_AUDIT_METRICS_DRIVER`.
+- A failed write to an audit table no longer puts the record in the exception message, the log or `failed_jobs`. A write
+  of any of the four stores (HTTP logs, activity logs, metrics, profiles) now throws
+  `Tsitsishvili\ElasticAudit\Database\Support\WriteFailed`, which names the table and the database's error codes and
+  points to `php artisan elastic-audit:health`, instead of `Illuminate\Database\QueryException`. Listeners that inspect
+  `AuditOperationFailed::$exceptionClass` see the new class. The framework still recognises a lost connection and a
+  deadlock, so queue workers stop and transactions retry as before.
+
 ## [1.3.0] - 2026-12-24
 
 Both tables get new columns, so migrate before you deploy, and move the workers of every Elastic Audit queue before the
