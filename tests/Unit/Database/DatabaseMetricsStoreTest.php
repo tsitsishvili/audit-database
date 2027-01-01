@@ -220,6 +220,35 @@ final class DatabaseMetricsStoreTest extends MetricsStoreContractTest
     }
 
     #[Group('overview')]
+    public function test_a_window_without_transactions_has_no_percentiles_and_sends_no_statement_for_them(): void
+    {
+        // A transaction before the window, and a span in it.
+        $this->store()->writeMany([
+            LogDataFactory::metric(['timestamp' => '2026-12-14T10:00:00.000Z']),
+            LogDataFactory::metric(['kind' => MetricData::KIND_SPAN, 'type' => MetricData::TYPE_DB_QUERY]),
+        ]);
+        $this->audit()->enableQueryLog();
+
+        try {
+            $overview = $this->store()->overview(['from' => '2026-12-16', 'to' => '2026-12-16', 'timezone' => 'UTC', 'interval' => '1h']);
+            $queries  = array_column($this->audit()->getQueryLog(), 'query');
+        } finally {
+            $this->audit()->disableQueryLog();
+            $this->audit()->flushQueryLog();
+        }
+
+        $this->assertSame(0, $overview->total);
+        $this->assertNull($overview->p50Ms);
+        $this->assertNull($overview->p95Ms);
+        $this->assertNull($overview->p99Ms);
+        $this->assertNotEmpty($queries);
+
+        foreach ($queries as $query) {
+            $this->assertStringNotContainsString('row_number', $query);
+        }
+    }
+
+    #[Group('overview')]
     public function test_overview_ranks_types_and_slowest_names_with_ties_in_order(): void
     {
         $rows = [];
