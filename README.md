@@ -10,6 +10,10 @@ performance data (metrics, profiles and the spans on the trace page) in MySQL 8+
 SQLite 3.35+, with no Elasticsearch needed. It requires
 [`tsitsishvili/audit-core`](https://github.com/tsitsishvili/audit-core#readme) `^1.5`, which Composer installs with it.
 
+On MySQL and MariaDB the `audit_metrics` table needs InnoDB's default `DYNAMIC` row format (or `COMPRESSED`) and a page
+size of 16 KB, the default, or more, because one of its indexes is about 1,700 bytes wide. The migrations create this
+table whether or not you use performance monitoring.
+
 This repository is the source of the package. Issues and pull requests are welcome here; the dashboards and the
 installer live in [`tsitsishvili/audit-core`](https://github.com/tsitsishvili/audit-core#readme).
 

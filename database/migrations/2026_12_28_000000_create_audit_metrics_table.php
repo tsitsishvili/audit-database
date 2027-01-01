@@ -53,9 +53,9 @@ return new class extends Migration
                 ['kind', 'occurred_at', 'id', 'duration_ms', 'outcome', 'profile_id', 'type', 'name'],
                 $this->indexName('overview'),
             );
-            // The functions on the overview and on their own page, and the transaction list's filter by type. In both
-            // indexes `id` comes right after the time, the order the list is sorted in; further back, MySQL sorts every
-            // transaction for each page.
+            // The functions on the overview and on their own page, and the transaction list's filter by type. In the
+            // first index `id` comes right after the time, the order the list is sorted in: further back, MySQL sorted
+            // every transaction for each page. This index puts it there for the same reason.
             $table->index(
                 ['kind', 'type', 'occurred_at', 'id', 'name', 'duration_ms', 'self_ms'],
                 $this->indexName('functions'),
