@@ -80,6 +80,15 @@ class MigrationsTest extends TestCase
             'success,occurred_at',
             'trace_id',
         ], $this->indexes('audit_activity_logs'));
+
+        $this->assertSame([
+            'event_id (unique)',
+            'expires_at',
+            'kind,occurred_at,id,duration_ms,outcome,profile_id,type,name',
+            'kind,service_name',
+            'kind,type,occurred_at,id,name,duration_ms,self_ms',
+            'trace_id,occurred_at',
+        ], $this->indexes('audit_metrics'));
     }
 
     public function test_the_source_columns_are_added_to_tables_that_hold_rows_and_removed_again(): void

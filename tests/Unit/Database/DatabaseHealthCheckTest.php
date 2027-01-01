@@ -198,6 +198,8 @@ class DatabaseHealthCheckTest extends TestCase
     {
         $this->usePerformanceMonitoring();
         Schema::connection('audit')->table('audit_metrics', function ($table): void {
+            // SQLite refuses to drop a column an index still names.
+            $table->dropIndex('audit_metrics_functions_index');
             $table->dropColumn('self_ms');
         });
 

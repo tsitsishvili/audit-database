@@ -42,10 +42,27 @@ return new class extends Migration
                 $name->charset('utf8mb4')->collation('utf8mb4_bin');
             }
 
-            // Every list and figure reads one kind, transactions or spans, in a time window.
-            $table->index(['kind', 'occurred_at']);
-            $table->index(['kind', 'type', 'occurred_at']);
+            // Checked with EXPLAIN on MySQL 8.0 and PostgreSQL 16 against the dashboard's queries, over 30 days of 10.3
+            // million rows, and on MariaDB 10.6 over 1.9 million. The table took 10 GB on servers sharing 6 GB of memory,
+            // where a read that fetches every transaction's row waits for the disk, so the first two indexes hold every
+            // column their reads need.
+            //
+            // All of the overview, and the transaction list with its filters by outcome, duration and name: over 30 days
+            // the overview took over a minute with only kind and occurred_at here, and takes under 4 seconds.
+            $table->index(
+                ['kind', 'occurred_at', 'id', 'duration_ms', 'outcome', 'profile_id', 'type', 'name'],
+                $this->indexName('overview'),
+            );
+            // The functions on the overview and on their own page, and the transaction list's filter by type. In both
+            // indexes `id` comes right after the time, the order the list is sorted in; further back, MySQL sorts every
+            // transaction for each page.
+            $table->index(
+                ['kind', 'type', 'occurred_at', 'id', 'name', 'duration_ms', 'self_ms'],
+                $this->indexName('functions'),
+            );
+            // The count of the filter by service, and the services in its dropdown.
             $table->index(['kind', 'service_name']);
+            // One trace, oldest first, and pruning.
             $table->index(['trace_id', 'occurred_at']);
             $table->index('expires_at');
         });
@@ -54,6 +71,17 @@ return new class extends Migration
     public function down(): void
     {
         Schema::dropIfExists($this->table());
+    }
+
+    /**
+     * A name for an index whose columns would make Laravel's own longer than the 64 characters MySQL allows. Like
+     * Laravel's it starts with the table, because PostgreSQL and SQLite want it unique among all tables.
+     */
+    private function indexName(string $reads): string
+    {
+        $table = Schema::getConnection()->getTablePrefix().$this->table();
+
+        return str_replace(['-', '.'], '_', strtolower("{$table}_{$reads}_index"));
     }
 
     private function table(): string
