@@ -24,7 +24,7 @@ final class FunctionAggregate
      * PostgreSQL drivers hold the whole result in PHP's memory, and a year of busy functions is millions of rows that
      * fold into few enough points. Measured on MySQL 8.0: 500,000 rows of names 255 single-byte characters long needed
      * 145 MB, more than PHP's default limit of 128 MB, and 250,000 needed 73 MB. Names that long in a script of several
-     * bytes a character need two to three times as much, so for them this many rows can still pass that limit.
+     * bytes a character need up to almost four times as much, so for them this many rows can still pass that limit.
      */
     public const MAX_TREND_ROWS = 250_000;
 
