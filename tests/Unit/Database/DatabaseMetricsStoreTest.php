@@ -187,8 +187,8 @@ final class DatabaseMetricsStoreTest extends MetricsStoreContractTest
         $this->assertSame(100.0, $overview->p95Ms);
         $this->assertSame(100.0, $overview->p99Ms);
 
-        // The slots, three percentiles, the types and the slowest names: none reads the records.
-        $this->assertCount(6, $queries);
+        // The slots, the percentiles, the types and the slowest names: none reads the records.
+        $this->assertCount(4, $queries);
 
         foreach ($queries as $query) {
             $this->assertStringNotContainsString('document', $query);
@@ -197,6 +197,26 @@ final class DatabaseMetricsStoreTest extends MetricsStoreContractTest
         foreach ($overview->buckets as $bucket) {
             $this->assertNull($bucket->p95Ms);
         }
+    }
+
+    #[Group('overview')]
+    public function test_overview_percentiles_of_three_different_ranks_each_take_their_own(): void
+    {
+        $rows = [];
+
+        for ($ms = 200; $ms >= 1; $ms--) {
+            $rows[] = LogDataFactory::metric(['durationMs' => (float) $ms]);
+        }
+
+        $this->store()->writeMany($rows);
+
+        $overview = $this->store()->overview(['timezone' => 'UTC', 'interval' => '1h']);
+
+        // Ranks 100, 190 and 198 of 200.
+        $this->assertSame(200, $overview->total);
+        $this->assertSame(100.0, $overview->p50Ms);
+        $this->assertSame(190.0, $overview->p95Ms);
+        $this->assertSame(198.0, $overview->p99Ms);
     }
 
     #[Group('overview')]

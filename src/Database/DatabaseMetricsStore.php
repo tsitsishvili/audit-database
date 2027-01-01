@@ -117,14 +117,16 @@ final class DatabaseMetricsStore implements MetricsStore
             $totals[$start] = $bucket;
         }
 
+        $percentiles = $this->percentiles($filters, $total);
+
         return new MetricsOverview(
             total: $total,
             failures: $failures,
             profiled: $profiled,
             averageMs: $total === 0 ? null : $durationMs / $total,
-            p50Ms: $this->percentile($filters, 50, $total),
-            p95Ms: $this->percentile($filters, 95, $total),
-            p99Ms: $this->percentile($filters, 99, $total),
+            p50Ms: $percentiles['p50'],
+            p95Ms: $percentiles['p95'],
+            p99Ms: $percentiles['p99'],
             byType: $this->byType($filters),
             slowest: $this->slowest($filters),
             buckets: self::buckets($window->fill($totals, self::EMPTY_BUCKET)),
@@ -277,23 +279,38 @@ final class DatabaseMetricsStore implements MetricsStore
     }
 
     /**
-     * A percentile of the transactions' durations by nearest rank: the value at rank ceil(percent * n / 100) among the
-     * n durations in ascending order, read with one ordered query that skips to it.
+     * The 50th, 95th and 99th percentile of the transactions' durations by nearest rank: the values at rank
+     * ceil(percent * n / 100) among the n durations in ascending order, read with one query that ranks them once. An
+     * ordered query per percentile that skips to its rank takes MariaDB seconds on a large window.
      *
      * @param  array<string, mixed>  $filters
+     * @return array{p50: ?float, p95: ?float, p99: ?float}
      */
-    private function percentile(array $filters, int $percent, int $count): ?float
+    private function percentiles(array $filters, int $count): array
     {
-        if ($count === 0) {
-            return null;
+        $row = null;
+
+        if ($count > 0) {
+            $ranks  = array_map(static fn (int $percent): int => intdiv($percent * $count + 99, 100), [50, 95, 99]);
+            $ranked = $this->filteredTransactions($filters)
+                ->select('duration_ms')
+                ->selectRaw('row_number() over (order by duration_ms) as rn');
+
+            $row = $ranked->newQuery()
+                ->fromSub($ranked, 'ranked')
+                ->selectRaw('min(case when rn = ? then duration_ms end) as p50', [$ranks[0]])
+                ->selectRaw('min(case when rn = ? then duration_ms end) as p95', [$ranks[1]])
+                ->selectRaw('min(case when rn = ? then duration_ms end) as p99', [$ranks[2]])
+                ->whereIn('rn', $ranks)
+                ->first();
         }
 
-        $value = $this->filteredTransactions($filters)
-            ->orderBy('duration_ms')
-            ->offset(intdiv($percent * $count + 99, 100) - 1)
-            ->value('duration_ms');
-
-        return $value === null ? null : (float) $value;
+        // Null without transactions, and at a rank that rows pruned since the count have left empty.
+        return [
+            'p50' => isset($row->p50) ? (float) $row->p50 : null,
+            'p95' => isset($row->p95) ? (float) $row->p95 : null,
+            'p99' => isset($row->p99) ? (float) $row->p99 : null,
+        ];
     }
 
     /**
