@@ -26,9 +26,10 @@ Two new tables, so re-run the installer and migrate before the new code serves r
   that can hold it, and the database now can. With the Elasticsearch driver installed and
   `ACTIVITY_LOGS_DRIVER=database`, performance data therefore moves to the database on updating, unless
   `ELASTIC_AUDIT_METRICS_DRIVER` is set or the published `config/elastic_audit_metrics.php` has `elasticsearch` as the
-  default of its `driver` key (a copy without that key, or without a default, does not count). With only the HTTP logs in the database it moves too when the activity logs are
-  on a driver that cannot hold performance data, such as an `audit-file` older than 1.3. To keep it in Elasticsearch,
-  set `ELASTIC_AUDIT_METRICS_DRIVER=elasticsearch` before updating either driver.
+  default of its `driver` key (a copy without that key, or without a default, does not count). With only the HTTP logs
+  in the database it moves too when the activity logs are on a driver that cannot hold performance data, such as an
+  `audit-file` older than 1.3. To keep it in Elasticsearch, set `ELASTIC_AUDIT_METRICS_DRIVER=elasticsearch` before
+  updating either driver.
 - An application that already has `ELASTIC_AUDIT_METRICS_ENABLED=true`, but had no store for its performance data and so
   captured nothing, starts capturing to the database as soon as this version is deployed when the database is its
   configured metrics driver or, with none configured, the storage its logs use: migrate first, or prevent it with
